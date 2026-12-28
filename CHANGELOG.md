@@ -15,6 +15,11 @@
 
 ### 修复
 
+- **DSH 0.4 共享工作区存储（v3）**：读取 `storages/workspace.json` 时兼容 v2 的 `entry.path` 与 v3 的 `tables.environments[defaultEnvironmentId].resources[0].path`；此前只读 `entry.path` 导致 0.4 上外部工作区列表恒为空、同步实际失效。`doctor` 新增 `file.registryFile.workspacePaths` 检查，`tests/dry-run.mjs` 同步适配。
+- **删除记忆与状态文件**：本地工作区列表读取瞬时失败时不再把 `lastSeen` 全部误记为删除；状态文件仅在内容变化时写入，不再每轮刷新 `updatedAt`。
+- **投递箱健壮性**：损坏的同 id 重试不再覆盖已有回执；拒绝回执按请求体声明的 id 命名；`deliveryTimeoutMs` 覆盖会话列表、工作区创建、会话创建/命名与投递全过程；崩溃遗留的过期 `.claim` 文件会生成 `delivery-interrupted` 回执而不是永久卡住。
+- **会话归组**：跳过已由其他工作区记账的会话（DSH 0.4 移动会话后不再每轮重复 attach 失败）；修正文档中“注册表复核 cwd”的旧描述。
+- **发送端**：`tools/send.mjs` 仅在回执 `ok` 且 `accepted` 都为 true 时退出 0，与文档语义一致。
 - **DSH 0.4 工作区兼容**：DSH 0.4 的 `workspaceRegistry.list()` 实体不再暴露 `path`，工作区目录改由 `environments.mainDirectory(defaultEnvironmentId)` 解析。此前每次对账都会把已有工作区误判为缺失、重复 `create()` 并上报“新增”，`doctor` 的 `entity.workspace.path` 也失败；现在兼容 0.2 的 `entity.path` 与 0.4 的 environment 路径。
 - **DSH 0.4 连接契约**：`connection.fetch.register` 补充 `requestBody: 'buffered'`（0.4 的 `ConnectionFetchRoute` 必填字段）。
 - **会话归组**：跳过 `origin` 为 `subagent` / `side` 的会话，不再把它们挂到工作区，也不会用纯子代理会话目录推断工作区。
@@ -28,7 +33,7 @@
 
 ### 修复（承接 0.1.0 后的未发布改动）
 
-- 点刷新后工作区出现了、但外部宿主新建的**对话**没进来：工作区归组原来只处理“成员为空”的记录，于是“在已有会话的工作区里新建的对话”永远不会被记账，一直停在“未分组”。现在对每个工作区都重新断言 cwd 匹配的会话：已在账上的跳过（幂等），由注册表自身的 `attachSession` 复核 `header.cwd`。
+- 点刷新后工作区出现了、但外部宿主新建的**对话**没进来：工作区归组原来只处理“成员为空”的记录，于是“在已有会话的工作区里新建的对话”永远不会被记账，一直停在“未分组”。现在对每个工作区都按插件从会话索引读到的 `header.cwd` 规范化匹配并断言归组：已在账上或已属于其他工作区的会话跳过（幂等）。
 - 外部新建的对话不会自动出现在桌面：会话目录是按连接拉取的客户端投影，客户端没有刷新接口（服务目录里没有 `connection`，也没有会话列表刷新方法）。新增配置 `clientRefresh`（默认 `true`）：点击刷新成功后重载视图，使按钮等同于「工作区对账 + 重新拉取视图」；`'on-change'` 恢复成只在对账确有变化时重载，`false` 关闭。
 - 归组只对宿主已观测到的会话生效：注册表的 `list().sessionIds` 是经它自己 startup/live 索引过滤的投影，因此仅存在于持久层的会话即使 cwd 匹配也不会出现在工作区名下（会被记进 `attachFailed`）。子代理会话（`origin: 'subagent'`）不属于任何工作区，应跳过。
 

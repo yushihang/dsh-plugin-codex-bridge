@@ -43,7 +43,7 @@ node <repo>/tools/send.mjs --list
 ```
 
 也可以直接读 `~/.dsh/inbox/sessions.json`（字段：`sessionId` / `cwd` / `running` / `blank` /
-`updatedAt`；跳过 `origin: "subagent"` 的条目）。这个文件由桌面宿主每约 10 秒刷新一次。
+`updatedAt`；跳过 `origin` 为 `subagent` 或 `side` 的条目）。这个文件由桌面宿主每约 10 秒刷新一次。
 
 ### 2. 投递指令（写）
 

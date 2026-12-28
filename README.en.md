@@ -171,7 +171,7 @@ Default intervals are 5 seconds for workspace reconciliation and 1 second for in
 | `autoSync` | `true` | Periodic workspace reconciliation. |
 | `intervalMs` | `5000` | Reconciliation interval, 1000–600000 ms. |
 | `includeUngroupedSessions` | `false` | Infer workspaces from session directories; off by default to avoid restoring deleted workspaces. |
-| `attachSessions` | `true` | Account sessions whose cwd falls inside a workspace, populated ones included (idempotent; the registry re-validates `header.cwd`). |
+| `attachSessions` | `true` | Account sessions whose cwd falls inside a workspace, populated ones included (idempotent; the plugin normalizes and matches `header.cwd` itself, and skips sessions already owned by another workspace). |
 | `clientRefresh` | `true` | Whether a click reloads this view (the session catalog is pulled once per connection, so external sessions never arrive by push): `true` always, `'on-change'` only when the pass changed something, `false` off. |
 | `excludeDshHome` | `true` | Exclude candidate workspaces inside the DSH data directory. |
 | `maxAddsPerPass` | `20` | Maximum additions per pass, 1–200. |
@@ -220,7 +220,7 @@ Choose either manual mounting or installation through the plugin manager to avoi
 - **Workspace lifecycle:** Adds missing local registrations. Session-directory inference is off by default, and deletion memory is persisted. Explicit registrations in the shared file can still override deletion memory.
 - **Shared writes:** Concurrent host writes to `workspace.json` may still overwrite one another. Periodic reconciliation does not provide cross-process transactions.
 - **Session ownership:** Writes go through the owning host. On `session/writer-held` or an uncertain outcome, inspect ownership and receipts.
-- **Compatibility checks:** The plugin depends on internal DSH service contracts. Runtime `doctor` checks report drift; the absence of a version gate does not imply compatibility with every DSH version. This fork reads DSH 0.4 workspace directories from the default environment and skips subagent/side sessions when accounting workspace membership.
+- **Compatibility checks:** The plugin depends on internal DSH service contracts. Runtime `doctor` checks report drift; the absence of a version gate does not imply compatibility with every DSH version. This fork reads DSH 0.4 workspace directories from the default environment (including the `tables.environments` table in shared `workspace.json` v3) and skips subagent/side sessions when accounting workspace membership.
 - **How Codex App is connected:** Codex App → DSH uses a user skill executed through shell, with no GUI automation. DSH → Codex App relies on the Codex App-bundled CLI that supports `queue --thread --message` and its local daemon; it is not a pure App API integration.
 - **Authorization:** The plugin does not automatically commit, push, create PRs, merge, or publish. Use the skills within the user's authorized task scope.
 
@@ -242,6 +242,7 @@ The deeper guides below are currently primarily in Chinese. This README provides
 Run the offline tests from the repository root. No live DSH or Codex service is required:
 
 ```sh
+node tests/manifest.mjs
 node tests/harness.mjs
 node tests/inbox.mjs
 node tests/relay-e2e.mjs

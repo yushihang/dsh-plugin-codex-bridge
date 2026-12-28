@@ -9,7 +9,7 @@
  */
 
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { apply, inject, name } from '../lib/index.js'
@@ -65,6 +65,35 @@ const registryFile = (workspaces) => {
   return file
 }
 
+/** DSH 0.4 workspace storage (domain version 3): folders live in environments. */
+const registryFileV3 = (entries) => {
+  const file = join(root, `workspace-v3-${Math.random().toString(36).slice(2)}.json`)
+  const workspaces = {}
+  const environments = {}
+  entries.forEach((entry, index) => {
+    const workspaceId = `workspace-v3-${index}`
+    const environmentId = `environment-v3-${index}`
+    workspaces[workspaceId] = {
+      title: entry.title ?? `workspace ${index}`,
+      defaultEnvironmentId: environmentId,
+      sessionIds: entry.sessionIds ?? [],
+      createdAt: '2026-12-29T00:00:00.000Z',
+      updatedAt: '2026-12-29T00:00:00.000Z',
+    }
+    environments[environmentId] = {
+      resources: [{ kind: 'dir', path: entry.path }],
+      createdAt: '2026-12-29T00:00:00.000Z',
+      updatedAt: '2026-12-29T00:00:00.000Z',
+    }
+  })
+  writeFileSync(file, JSON.stringify({
+    unit: { name: 'workspace', version: 3 },
+    global: { initialized: true, workspaceIds: Object.keys(workspaces) },
+    tables: { workspaces, environments },
+  }))
+  return file
+}
+
 /**
  * Mount the plugin against a mock Host context.
  *
@@ -74,6 +103,7 @@ const registryFile = (workspaces) => {
  */
 const mount = ({
   config = {}, live = [], externalWorkspaces = null, sessionCwds = [], failing = new Set(), dropServices = [], modernRegistry = false,
+  listError = null,
 } = {}) => {
   const created = []
   const attached = []
@@ -89,10 +119,14 @@ const mount = ({
 
   let envSeq = 0
   const envPaths = new Map()
+  const owners = new Map()
   const makeEntity = (path, sessionIds = []) => {
     envSeq += 1
     const envId = `env-mock-${envSeq}`
     envPaths.set(envId, path)
+    for (const sessionId of sessionIds) {
+      if (!owners.has(sessionId)) owners.set(sessionId, envId)
+    }
     const entity = {
       id: `workspace-mock-${envSeq}`,
       defaultEnvironmentId: envId,
@@ -101,8 +135,17 @@ const mount = ({
         const session = sessionById.get(sessionId)
         if (session === undefined) throw new Error(`unknown session ${sessionId}`)
         if (!samePath(session.cwd, path)) throw new Error(`cwd mismatch for ${sessionId}`)
-        if (!sessionIds.includes(sessionId)) sessionIds.unshift(sessionId)
-        attached.push({ path, sessionId })
+        const owner = owners.get(sessionId)
+        if (owner !== undefined && owner !== envId) {
+          const error = new Error(`cannot attach session '${sessionId}': another workspace already accounts it`)
+          error.code = 'WORKSPACE_SESSION_OWNED'
+          throw error
+        }
+        if (!sessionIds.includes(sessionId)) {
+          sessionIds.unshift(sessionId)
+          owners.set(sessionId, envId)
+          attached.push({ path, sessionId })
+        }
       },
     }
     // DSH 0.2 exposed the folder directly on the entity; DSH 0.4 only exposes
@@ -118,7 +161,10 @@ const mount = ({
   }))
 
   const registry = {
-    list: () => [...liveMap.values()],
+    list: () => {
+      if (listError !== null) throw listError
+      return [...liveMap.values()]
+    },
     environments: {
       mainDirectory(environmentId) {
         const path = envPaths.get(environmentId)
@@ -489,6 +535,87 @@ try {
 
     for (const dispose of mounted.ctx._disposers) dispose()
     assert.equal(mounted.wasRouteDisposed(), true)
+  })
+
+  await test('reads DSH 0.4 v3 shared workspace storage through environments', async () => {
+    const target = dir('v3-external')
+    const file = registryFileV3([{ path: target, title: 'v3 external' }])
+    const mounted = mount({ externalWorkspaces: file })
+    await settle(() => mounted.created.length === 1, 'v3 workspace add')
+    assert.deepEqual(mounted.created, [canon(target)])
+    const status = await readStatus(mounted)
+    assert.equal(status.lastRun.external, 1)
+    assert.equal(status.lastRun.added[0].source, 'registry')
+    assert.equal(status.doctor.ok, true, `failing: ${JSON.stringify(status.doctor.checks.filter((entry) => !entry.ok))}`)
+    assert.ok(status.doctor.checks.some((entry) => entry.id === 'file.registryFile.workspacePaths' && entry.ok))
+  })
+
+  await test('doctor flags shared records whose environment path cannot be resolved', async () => {
+    const file = join(root, 'workspace-broken-v3.json')
+    writeFileSync(file, JSON.stringify({
+      unit: { name: 'workspace', version: 3 },
+      tables: {
+        workspaces: { w: { title: 'broken', defaultEnvironmentId: 'missing-env', sessionIds: [] } },
+        environments: {},
+      },
+    }))
+    const mounted = mount({ externalWorkspaces: file })
+    await settle(async () => (await readStatus(mounted)).lastRun !== null, 'broken v3 pass')
+    const status = await readStatus(mounted)
+    assert.equal(status.lastRun.external, 0)
+    assert.ok(status.lastRun.warnings.some((warning) => warning.includes('无法解析工作区目录')))
+    assert.ok(status.doctor.checks.some((entry) => entry.id === 'file.registryFile.workspacePaths' && !entry.ok))
+  })
+
+  await test('a transient registry list failure never tombstones known workspaces', async () => {
+    const target = dir('list-failure-target')
+    const stateFile = join(root, 'list-failure-state.json')
+    const empty = registryFile({})
+    const first = mount({ live: [target], externalWorkspaces: empty, config: { stateFile } })
+    await settle(async () => (await readStatus(first)).lastRun !== null, 'learn known workspace')
+
+    const failing = mount({
+      externalWorkspaces: empty,
+      config: { stateFile, includeUngroupedSessions: true },
+      sessionCwds: [{ cwd: target, id: 'session-after-list-failure' }],
+      listError: new Error('registry list temporarily unavailable'),
+    })
+    await settle(async () => (await readStatus(failing)).lastRun !== null, 'failed pass')
+    const failedStatus = await readStatus(failing)
+    assert.ok(failedStatus.lastRun.warnings.some((warning) => warning.includes('读取本地工作区列表失败')))
+    assert.equal(failedStatus.lastRun.tombstones, 0)
+    assert.deepEqual(failing.created, [])
+    const persisted = JSON.parse(readFileSync(stateFile, 'utf8'))
+    assert.deepEqual(persisted.lastSeen, [canon(target)], 'the last known workspace stays remembered')
+    assert.deepEqual(persisted.tombstones, [], 'a failed read must not record a deletion')
+  })
+
+  await test('state file is not rewritten when deletion memory is unchanged', async () => {
+    const target = dir('state-dedupe-target')
+    const stateFile = join(root, 'state-dedupe.json')
+    const mounted = mount({ live: [target], externalWorkspaces: registryFile({}), config: { stateFile } })
+    await settle(async () => (await readStatus(mounted)).lastRun !== null, 'first state pass')
+    const first = JSON.parse(readFileSync(stateFile, 'utf8'))
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    const response = await mounted.getHandle()(new Request('http://127.0.0.1/api/workspace-sync?action=sync', { method: 'POST' }))
+    assert.equal(response.status, 200)
+    const second = JSON.parse(readFileSync(stateFile, 'utf8'))
+    assert.equal(second.updatedAt, first.updatedAt, 'an unchanged state must not be persisted again')
+    assert.deepEqual(second.lastSeen, first.lastSeen)
+  })
+
+  await test('skips a session already accounted by another workspace', async () => {
+    const pathA = dir('owned-a')
+    const pathB = dir('owned-b')
+    const mounted = mount({
+      live: [{ path: pathA, sessionIds: ['session-moved'] }, { path: pathB, sessionIds: [] }],
+      sessionCwds: [{ cwd: pathA, id: 'session-moved' }],
+    })
+    await settle(async () => (await readStatus(mounted)).lastRun !== null, 'ownership pass')
+    const status = await readStatus(mounted)
+    assert.deepEqual(mounted.attached, [])
+    assert.equal(status.lastRun.attached.length, 0)
+    assert.deepEqual(status.lastRun.attachFailed, [])
   })
 } finally {
   rmSync(root, { recursive: true, force: true })

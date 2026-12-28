@@ -22,11 +22,11 @@
 1. 读共享的 `storages/workspace.json`（当普通文件读，所以看到的是**外部真相**，而不是本进程自己的内存副本），取出所有已登记的工作区路径；
 2. （**默认不做**，需把 `includeUngroupedSessions` 打开）再取 `sessionQuery.listSessions()` 的 `header.cwd`，作为"有会话跑过、但没有工作区覆盖"的候选目录；
 3. 凡是**在共享文件里存在、但本地活注册表里没有**、且目录仍然存在的 → 调 `ctx.workspaceRegistry.create(path)` 补上。这一步就是全部关键：它既持久化记录，又在 workspace follow 流上发布变更，**已经打开的侧栏因此自己就更新了**；
-4. 对**成员为空**的工作区，把 cwd 落在它里面的会话用 `attachSession(sessionId)` 归组（注册表自己的校验会复核 `header.cwd` 是否解析到该路径，不合适的会被拒绝而不是硬塞）。
+4. 对每个工作区，把 `header.cwd` 规范化后匹配其目录的会话用 `attachSession(sessionId)` 归组；已在账上的跳过，已由**其他工作区**记账的会话也跳过（不撤销 DSH 0.4 中用户移动会话的结果）。
 
 **永不重命名、永不重排、永不归档、永不删除任何工作区。**
 
-> **DSH 0.4 兼容（本 fork）**：0.4 的 `workspaceRegistry.list()` 返回的实体不再带 `path`，目录改由 `registry.environments.mainDirectory(workspace.defaultEnvironmentId)` 取得。本 fork 同时识别 `entity.path`（0.2）与 environment 路径（0.4）；否则每轮都会把已有工作区误判为缺失而重复 `create()`，`doctor` 的 `entity.workspace.path` 自检也会失败。另外 0.4 的 `connection.fetch.register` 要求 `requestBody` 字段，本 fork 已补充。
+> **DSH 0.4 兼容（本 fork）**：0.4 的 `workspaceRegistry.list()` 返回的实体不再带 `path`，目录改由 `registry.environments.mainDirectory(workspace.defaultEnvironmentId)` 取得。本 fork 同时识别 `entity.path`（0.2）与 environment 路径（0.4）；否则每轮都会把已有工作区误判为缺失而重复 `create()`，`doctor` 的 `entity.workspace.path` 自检也会失败。0.4 的共享 `storages/workspace.json` 也升级到 v3：工作区记录的 `path` 移到了 `tables.environments[defaultEnvironmentId].resources[0].path`，本 fork 读取外部工作区时同时兼容 v2 的 `path` 与 v3 的 environments 表，并在 `doctor` 中用 `file.registryFile.workspacePaths` 自检。另外 0.4 的 `connection.fetch.register` 要求 `requestBody` 字段，本 fork 已补充；0.4 的 `attachSession` 不再校验 cwd，归组前由插件自己按 `header.cwd` 规范化匹配，并跳过已属于其他工作区的会话。
 
 ## 删除会被记住（为什么需要这一层）
 

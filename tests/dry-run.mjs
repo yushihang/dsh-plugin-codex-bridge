@@ -21,8 +21,13 @@ const projcacheDir = join(home, 'storages', 'session_projcache', 'sessions')
 const live = []
 try {
   const parsed = JSON.parse(readFileSync(registryFile, 'utf8'))
+  const environments = parsed?.tables?.environments
   for (const entry of Object.values(parsed?.tables?.workspaces ?? {})) {
-    if (typeof entry?.path === 'string') live.push(entry.path)
+    const environment = entry?.defaultEnvironmentId === undefined ? undefined : environments?.[entry.defaultEnvironmentId]
+    const path = typeof entry?.path === 'string'
+      ? entry.path
+      : environment?.resources?.[0]?.path
+    if (typeof path === 'string' && path.length > 0) live.push(path)
   }
 } catch (error) {
   console.error('cannot read shared registry:', error.message)

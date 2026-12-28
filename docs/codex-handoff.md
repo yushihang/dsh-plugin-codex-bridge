@@ -111,7 +111,10 @@ python3 ~/.codex/skills/codex2dsh/scripts/relay.py task \
 | `ok:false, reason:"task-failed"`，`code:"task-unsupported"` | 宿主没有 `sessionController.create` / `workspaceRegistry.create`，不支持 task | 升级插件/DSH，或改用回退的独立宿主流程 |
 | `ok:false, reason:"task-failed"`，`code:"bad-workspace"` | 目录不存在/不是目录 | 修正 workspace 路径 |
 | `ok:false, reason:"delivery-failed" / "task-failed" / "delivery-timeout"` 且带 `code` | 投递时报错；task 的 `sessionId` 可能已创建 | 查看 `sessionId`/`workspaceId` 与回执，不要盲目重试或换 id |
+| `ok:false, reason:"delivery-interrupted"` | 宿主上次处理请求时中断（例如进程崩溃），结果未知 | 核对会话与回执后再人工处理，不要盲目重投 |
 | 等不到回执 | 桌面应用没在运行，或插件未加载 | 请求会**留在收件箱**，等桌面下次启动时投递；不要循环重投 |
+
+`inbox.deliveryTimeoutMs` 约束整条请求的处理（包括 task 的会话列表、工作区创建、会话创建/命名与首条投递），单条卡住不会永久占用投递队列。
 
 ## 七、硬规则
 

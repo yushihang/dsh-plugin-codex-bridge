@@ -9,7 +9,7 @@
  */
 
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync, existsSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync, existsSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInbox, readInboxConfig } from '../lib/inbox.js'
@@ -31,7 +31,7 @@ const root = mkdtempSync(join(tmpdir(), 'wsync-inbox-'))
 let caseIndex = 0
 
 /** Fresh inbox dir + mock controller for one case. */
-const setup = ({ config = {}, sessions = [], promptImpl = null } = {}) => {
+const setup = ({ config = {}, sessions = [], promptImpl = null, listImpl = null, workspaceCreateImpl = null } = {}) => {
   const dir = join(root, `case-${caseIndex += 1}`)
   mkdirSync(dir, { recursive: true })
   const calls = []
@@ -51,7 +51,7 @@ const setup = ({ config = {}, sessions = [], promptImpl = null } = {}) => {
       if (promptImpl !== null) return promptImpl(request, calls.length)
       return { accepted: true }
     },
-    list: async () => ({ items: sessions }),
+    list: async () => (listImpl !== null ? listImpl(sessions) : { items: sessions }),
     create: async (request) => {
       createdSessions.push(request)
       return { sessionId: `session-created-${createdSessions.length}` }
@@ -64,6 +64,7 @@ const setup = ({ config = {}, sessions = [], promptImpl = null } = {}) => {
   const workspaceRegistry = {
     create: async (path) => {
       workspaceCreates.push(path)
+      if (workspaceCreateImpl !== null) return workspaceCreateImpl(path, workspaceCreates)
       if (!workspaces.has(path)) {
         workspaces.set(path, {
           id: `workspace-${workspaces.size + 1}`,
@@ -289,6 +290,81 @@ try {
     assert.equal(r.code, 'session/writer-held')
   })
 
+  await test('a malformed retry for a consumed id never overwrites the original receipt', async () => {
+    const { dir, inbox, calls } = setup()
+    drop(dir, 'stable-1.json', { sessionId: 'session-target', text: 'first' })
+    await inbox.drain('test')
+    const receiptPath = join(dir, 'receipts', 'stable-1.json')
+    const original = readFileSync(receiptPath, 'utf8')
+
+    drop(dir, 'stable-1.json', '{ not json')
+    const results = await inbox.drain('test')
+    assert.equal(results[0].duplicate, true)
+    assert.equal(results[0].ok, true)
+    assert.equal(readFileSync(receiptPath, 'utf8'), original, 'the original accepted receipt stays authoritative')
+    assert.equal(calls.length, 1)
+  })
+
+  await test('a rejected request is receipted under its declared id even when the filename differs', async () => {
+    const { dir, inbox, calls } = setup()
+    drop(dir, 'wire-name.json', { id: 'declared-id', sessionId: 'session-ok', text: 'x', mode: 'steer' })
+    const results = await inbox.drain('test')
+    assert.equal(results[0].id, 'declared-id')
+    assert.equal(receipt(dir, 'declared-id').reason, 'steer-disabled')
+    assert.ok(existsSync(join(dir, 'rejected', 'declared-id.json')))
+    assert.ok(!existsSync(join(dir, 'receipts', 'wire-name.json')))
+    assert.equal(calls.length, 0)
+  })
+
+  await test('a hung session list times out and does not park the relay', async () => {
+    let listCalls = 0
+    const { dir, inbox, calls } = setup({
+      config: { deliveryTimeoutMs: 1000 },
+      listImpl: (sessions) => {
+        listCalls += 1
+        return listCalls === 1 ? new Promise(() => {}) : { items: sessions }
+      },
+    })
+    const keepAlive = setInterval(() => {}, 50)
+    try {
+      drop(dir, 'hung-list.json', { sessionId: 'session-target', text: 'first' })
+      const first = await inbox.drain('test')
+      assert.equal(first[0].ok, false)
+      assert.equal(first[0].reason, 'delivery-timeout')
+
+      drop(dir, 'after-hung-list.json', { sessionId: 'session-target', text: 'second' })
+      const second = await inbox.drain('test')
+      assert.equal(second[0].ok, true)
+      assert.equal(calls.length, 1)
+    } finally {
+      clearInterval(keepAlive)
+    }
+  })
+
+  await test('a hung task workspace create times out and releases the relay slot', async () => {
+    const { dir, inbox, calls } = setup({
+      config: { deliveryTimeoutMs: 1000 },
+      workspaceCreateImpl: (path, creates) => (creates.length === 1
+        ? new Promise(() => {})
+        : Promise.resolve({ id: 'workspace-after-timeout' })),
+    })
+    const keepAlive = setInterval(() => {}, 50)
+    try {
+      drop(dir, 'task-hang.json', { kind: 'task', workspace: root, title: '会卡住', text: '创建会话' })
+      const first = await inbox.drain('test')
+      assert.equal(first[0].ok, false)
+      assert.equal(first[0].reason, 'delivery-timeout')
+      assert.equal(first[0].kind, 'task')
+
+      drop(dir, 'after-task-hang.json', { sessionId: 'session-target', text: '下一条' })
+      const second = await inbox.drain('test')
+      assert.equal(second[0].ok, true)
+      assert.equal(calls.length, 1)
+    } finally {
+      clearInterval(keepAlive)
+    }
+  })
+
   await test('a hung delivery times out and does not block the relay', async () => {
     const { dir, inbox, calls } = setup({
       config: { deliveryTimeoutMs: 1000 },
@@ -324,6 +400,23 @@ try {
 
     assert.equal(calls.length, 1, 'the same pass must not deliver twice')
     assert.ok(existsSync(join(dir, 'inflight.json.claim')), 'a foreign claim is left alone')
+  })
+
+  await test('a stale claim is finalized with an interrupted receipt instead of staying stuck', async () => {
+    const { dir, inbox, calls } = setup()
+    const stalePath = join(dir, 'stale.json.claim')
+    writeFileSync(stalePath, JSON.stringify({ sessionId: 'session-x', text: 'x' }))
+    const old = new Date(Date.now() - 20 * 60 * 1000)
+    utimesSync(stalePath, old, old)
+
+    const results = await inbox.drain('test')
+    assert.deepEqual(results, [])
+    const r = receipt(dir, 'stale')
+    assert.equal(r.ok, false)
+    assert.equal(r.reason, 'delivery-interrupted')
+    assert.ok(!existsSync(stalePath), 'the stale claim is no longer stranded in the inbox')
+    assert.ok(existsSync(join(dir, 'rejected', 'stale.json')))
+    assert.equal(calls.length, 0)
   })
 
   await test('refreshIndex publishes the deliverable session list', async () => {

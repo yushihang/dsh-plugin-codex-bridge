@@ -95,7 +95,7 @@ const receiptPath = join(dir, 'receipts', `${id}.json`)
 
 const printReceipt = (receipt) => {
   console.log(JSON.stringify(receipt, null, 2))
-  if (receipt.ok === true) {
+  if (receipt.ok === true && receipt.accepted === true) {
     if (receipt.kind === 'task' && typeof receipt.sessionId === 'string') {
       console.log(`任务已接受：sessionId=${receipt.sessionId}（接受不代表任务完成）`)
     }
@@ -103,6 +103,9 @@ const printReceipt = (receipt) => {
       console.log('说明：目标会话正在跑一轮，这条消息已排队，等本轮结束后才会被处理——没有打断它。')
     }
     process.exit(0)
+  }
+  if (receipt.ok === true) {
+    console.error('回执未确认接受（accepted 不是 true）；请按回执内容核对，不要当作已接受。')
   }
   process.exit(1)
 }

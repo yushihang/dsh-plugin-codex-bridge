@@ -33,13 +33,13 @@ jobs:
       - name: 打包契约（包名 / bundle 清单 / 客户端注册 id）
         run: node tests/manifest.mjs
 
-      - name: 工作区对账与删除记忆（21 条）
+      - name: 工作区对账与删除记忆
         run: node tests/harness.mjs
 
-      - name: 投递箱（17 条）
+      - name: 投递箱
         run: node tests/inbox.mjs
 
-      - name: 端到端：真发送端 CLI ↔ 真投递箱（7 条）
+      - name: 端到端：真发送端 CLI ↔ 真投递箱
         run: node tests/relay-e2e.mjs
 
   skills:

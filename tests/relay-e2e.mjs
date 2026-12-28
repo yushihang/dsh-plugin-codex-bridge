@@ -134,6 +134,18 @@ try {
     assert.equal(receipt.code, 'session/writer-held')
   })
 
+  await test('an ok receipt that did not confirm acceptance exits 1', async () => {
+    const dir = join(root, 'unaccepted')
+    const { stop } = owner(dir, { promptImpl: () => ({ accepted: false }) })
+    const result = await run(['--dir', dir, '--session', 'session-other', '--text', 'x', '--timeout', '15'])
+    stop()
+    assert.equal(result.code, 1)
+    assert.match(result.stderr, /accepted/)
+    const receipt = parseReceipt(result.stdout)
+    assert.equal(receipt.ok, true)
+    assert.equal(receipt.accepted, false)
+  })
+
   await test('no owner listening means a clean timeout, request kept', async () => {
     const dir = join(root, 'nobody')
     const result = await run(['--dir', dir, '--session', 'session-other', '--text', 'x', '--timeout', '1'])

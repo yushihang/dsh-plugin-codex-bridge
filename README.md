@@ -171,7 +171,7 @@ python3 skills/dsh2codex/scripts/notify.py \
 | `autoSync` | `true` | 定时同步工作区。 |
 | `intervalMs` | `5000` | 同步周期，1000–600000 毫秒。 |
 | `includeUngroupedSessions` | `false` | 从会话目录推断工作区；默认关闭，避免恢复已删除的工作区。 |
-| `attachSessions` | `true` | 把 cwd 落在某工作区里的会话记到该工作区名下（含已有成员的，幂等；注册表自己会复核 cwd） |
+| `attachSessions` | `true` | 把 cwd 落在某工作区里的会话记到该工作区名下（含已有成员的，幂等；插件按会话 header.cwd 规范化匹配，已属于其他工作区的会话会跳过） |
 | `clientRefresh` | `true` | 点击刷新后是否重载视图（会话目录按连接拉取，外部新会话不会推送）。`true` 每次都重载、`'on-change'` 只在对账确有变化时、`false` 关闭 |
 | `excludeDshHome` | `true` | 排除 DSH 数据目录内的候选工作区。 |
 | `maxAddsPerPass` | `20` | 每轮新增上限，1–200。 |
@@ -220,7 +220,7 @@ python3 skills/dsh2codex/scripts/notify.py \
 - **工作区生命周期：** 仅补充本地缺失的登记。默认关闭会话目录推断，并持久化删除记忆；共享文件中的显式登记仍可覆盖删除记忆。
 - **共享写入：** 多宿主同时写 `workspace.json` 仍可能后写覆盖。插件定期对账，不提供跨进程事务。
 - **会话所有权：** 写入由持锁宿主执行。遇到 `session/writer-held` 或不确定结果时，应检查所有权与回执。
-- **兼容性检查：** 插件依赖 DSH 内部服务契约，运行时 `doctor` 检查并报告漂移；没有版本闸门不代表兼容所有 DSH 版本。本 fork 已修正 DSH 0.4 将工作区目录移入 environment 后的读取方式，并跳过 subagent/side 会话归组。
+- **兼容性检查：** 插件依赖 DSH 内部服务契约，运行时 `doctor` 检查并报告漂移；没有版本闸门不代表兼容所有 DSH 版本。本 fork 已修正 DSH 0.4 将工作区目录移入 environment 后的读取方式（包括共享 `workspace.json` v3 的 `tables.environments`），并跳过 subagent/side 会话归组。
 - **Codex App 接入方式：** 反向（Codex App → DSH）由 Codex App 读取用户 skill 并通过 shell 运行脚本，不依赖 GUI 自动化；正向（DSH → Codex App）依赖 Codex App 自带且支持 `queue --thread --message` 的 CLI 与本地 daemon，不是纯 App API 集成。
 - **授权范围：** 插件不自动提交、推送、创建 PR、合并或发布。两个 skill 仅在用户授权的任务范围内使用。
 
@@ -242,6 +242,7 @@ python3 skills/dsh2codex/scripts/notify.py \
 在仓库根目录运行离线测试，无需真实 DSH 或 Codex 服务：
 
 ```sh
+node tests/manifest.mjs
 node tests/harness.mjs
 node tests/inbox.mjs
 node tests/relay-e2e.mjs
