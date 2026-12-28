@@ -1,6 +1,6 @@
 # codex2dsh
 
-让主管 Codex（包括 Codex App）把用户授权的实现、修复与验证任务交给 DeepSeek Harness（DSH），并把结果交回主管 review。
+让主管 Codex（包括 Codex App）根据自身与 DSH（DeepSeek）的能力评估，把明确的独立实现、修复与验证任务交给 DeepSeek Harness（DSH），并把结果交回主管 review。
 
 ## 包含什么
 
@@ -14,7 +14,7 @@
 
 1. 安装 DSH 桌面桥接插件（本项目 fork v0.2+，桌面应用保持运行），确认 `relay.py list` 可读索引且 `capabilities` 包含 `task`。
 2. 把本目录复制到 Codex 的 skill 目录（通常是 `~/.codex/skills/codex2dsh`），保留脚本与 references。新建一个 Codex 对话让技能目录刷新。
-3. 在 Codex 里说“把这个任务交给 DSH 做”或按你约定的分工让它派发；Codex 会读取当前主管 UUID、准备任务正文，然后执行：
+3. 在 Codex 里直接提出任务或说“把这个任务交给 DSH 做”；Codex 会按 skill 的分工规则评估是否适合 DSH，并读取当前主管 UUID、准备任务正文，然后执行：
 
 ```sh
 python3 scripts/relay.py task \
