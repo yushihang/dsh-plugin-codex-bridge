@@ -9,7 +9,7 @@
  */
 
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInbox, readInboxConfig } from '../lib/inbox.js'
@@ -35,6 +35,10 @@ const setup = ({ config = {}, sessions = [], promptImpl = null } = {}) => {
   const dir = join(root, `case-${caseIndex += 1}`)
   mkdirSync(dir, { recursive: true })
   const calls = []
+  const workspaceCreates = []
+  const workspaces = new Map()
+  const createdSessions = []
+  const renames = []
   const controller = {
     prompt: async (request, signal) => {
       // The real service's Remote wrapper opens with `signal.throwIfAborted()`,
@@ -48,12 +52,39 @@ const setup = ({ config = {}, sessions = [], promptImpl = null } = {}) => {
       return { accepted: true }
     },
     list: async () => ({ items: sessions }),
+    create: async (request) => {
+      createdSessions.push(request)
+      return { sessionId: `session-created-${createdSessions.length}` }
+    },
+    rename: async (request) => {
+      renames.push(request)
+      return { title: request.title, seq: 0 }
+    },
+  }
+  const workspaceRegistry = {
+    create: async (path) => {
+      workspaceCreates.push(path)
+      if (!workspaces.has(path)) {
+        workspaces.set(path, {
+          id: `workspace-${workspaces.size + 1}`,
+          sessionIds: [],
+          attachSession: async () => {},
+        })
+      }
+      return workspaces.get(path)
+    },
   }
   const logs = []
-  const ctx = { get: (key) => (key === 'sessionController' ? controller : undefined) }
+  const ctx = {
+    get: (key) => {
+      if (key === 'sessionController') return controller
+      if (key === 'workspaceRegistry') return workspaceRegistry
+      return undefined
+    },
+  }
   const { cfg } = readInboxConfig({ dir, intervalMs: 1000, ...config })
   const inbox = createInbox({ ctx, cfg, log: (level, message) => logs.push({ level, message }) })
-  return { dir, inbox, calls, logs }
+  return { dir, inbox, calls, logs, controller, workspaceCreates, workspaces, createdSessions, renames }
 }
 
 const drop = (dir, name, value) => {
@@ -129,6 +160,7 @@ try {
     const { dir, inbox, calls } = setup()
     drop(dir, 'bad-json.json', '{ not json')
     drop(dir, 'bad-id.json', { sessionId: '../../etc/passwd', text: 'x' })
+    drop(dir, 'bad-request-id.json', { id: '../../escape', sessionId: 'session-ok', text: 'x' })
     drop(dir, 'no-text.json', { sessionId: 'session-ok' })
     drop(dir, 'blank.json', { sessionId: 'session-ok', text: '   ' })
     drop(dir, 'bad-mode.json', { sessionId: 'session-ok', text: 'x', mode: 'interrupt' })
@@ -137,10 +169,105 @@ try {
     assert.equal(calls.length, 0)
     assert.equal(receipt(dir, 'bad-json').reason, 'unreadable-request')
     assert.equal(receipt(dir, 'bad-id').reason, 'bad-session-id')
+    assert.equal(receipt(dir, 'bad-request-id').reason, 'bad-id')
+    assert.ok(!existsSync(join(dir, '..', 'escape.json')), 'a request id must never escape the inbox')
     assert.equal(receipt(dir, 'no-text').reason, 'empty-text')
     assert.equal(receipt(dir, 'blank').reason, 'empty-text')
     assert.equal(receipt(dir, 'bad-mode').reason, 'bad-mode')
-    assert.equal(readdirSync(join(dir, 'rejected')).filter((n) => n.endsWith('.json')).length, 5)
+    assert.equal(readdirSync(join(dir, 'rejected')).filter((n) => n.endsWith('.json')).length, 6)
+  })
+
+  await test('task request creates a workspace and session, names it, and queues the first prompt', async () => {
+    const workspaceDir = join(root, 'task-workspace')
+    mkdirSync(workspaceDir, { recursive: true })
+    const target = realpathSync(workspaceDir)
+    const { dir, inbox, calls, workspaceCreates, createdSessions, renames } = setup()
+    drop(dir, 'task-1.json', {
+      kind: 'task', workspace: workspaceDir, title: '审查并修复', text: '修复这个问题并补测试。', from: 'codex',
+    })
+    const results = await inbox.drain('test')
+
+    assert.equal(results.length, 1)
+    assert.deepEqual(workspaceCreates, [target], 'workspace must be canonicalized and created/reused through the registry')
+    assert.deepEqual(createdSessions, [{ workspaceId: 'workspace-1' }])
+    assert.deepEqual(renames, [{ sessionId: 'session-created-1', title: '审查并修复' }])
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].request.sessionId, 'session-created-1')
+    assert.equal(calls[0].request.requestId, 'task-1')
+    assert.equal(calls[0].request.mode, 'queue')
+    assert.deepEqual(calls[0].request.content, [{ type: 'text', text: '修复这个问题并补测试。' }])
+
+    const r = receipt(dir, 'task-1')
+    assert.equal(r.ok, true)
+    assert.equal(r.accepted, true)
+    assert.equal(r.kind, 'task')
+    assert.equal(r.sessionId, 'session-created-1')
+    assert.equal(r.workspaceId, 'workspace-1')
+    assert.equal(r.workspacePath, target)
+    assert.equal(r.title, '审查并修复')
+    assert.match(r.textSha256, /^[0-9a-f]{64}$/)
+  })
+
+  await test('a reused request id is idempotent and never creates a second session or prompt', async () => {
+    const workspaceDir = join(root, 'task-idempotent')
+    mkdirSync(workspaceDir, { recursive: true })
+    const { dir, inbox, calls, createdSessions } = setup()
+    drop(dir, 'task-dup.json', { kind: 'task', workspace: workspaceDir, text: '第一次', from: 'codex' })
+    await inbox.drain('test')
+    const firstReceipt = receipt(dir, 'task-dup')
+
+    drop(dir, 'task-dup.json', { kind: 'task', workspace: workspaceDir, text: '第二次（不应投递）', from: 'codex' })
+    const results = await inbox.drain('test')
+
+    assert.equal(createdSessions.length, 1, 'duplicate id must not create another session')
+    assert.equal(calls.length, 1, 'duplicate id must not prompt again')
+    assert.equal(receipt(dir, 'task-dup').textSha256, firstReceipt.textSha256, 'original receipt must stay authoritative')
+    assert.equal(results[0].duplicate, true)
+    assert.equal(inbox.status().duplicates, 1)
+
+    // Even a malformed retry reusing the id must not overwrite the original receipt.
+    drop(dir, 'task-dup.json', { kind: 'task', id: 'task-dup', workspace: workspaceDir, text: '   ' })
+    const malformedRetry = await inbox.drain('test')
+    assert.equal(malformedRetry[0].duplicate, true)
+    assert.equal(receipt(dir, 'task-dup').ok, true)
+    assert.equal(receipt(dir, 'task-dup').textSha256, firstReceipt.textSha256)
+    assert.equal(calls.length, 1)
+  })
+
+  await test('task requests are validated before touching the host', async () => {
+    const { dir, inbox, calls, createdSessions } = setup()
+    drop(dir, 'task-bad-workspace.json', { kind: 'task', workspace: 'relative/path', text: 'x' })
+    drop(dir, 'task-bad-title.json', { kind: 'task', workspace: root, title: '   ', text: 'x' })
+    drop(dir, 'task-steer.json', { kind: 'task', workspace: root, text: 'x', mode: 'steer' })
+    drop(dir, 'task-bad-kind.json', { kind: 'other', workspace: root, text: 'x' })
+    drop(dir, 'task-missing-dir.json', { kind: 'task', workspace: join(root, 'does-not-exist'), text: 'x' })
+    await inbox.drain('test')
+
+    assert.equal(calls.length, 0)
+    assert.equal(createdSessions.length, 0)
+    assert.equal(receipt(dir, 'task-bad-workspace').reason, 'bad-workspace')
+    assert.equal(receipt(dir, 'task-bad-title').reason, 'bad-title')
+    assert.equal(receipt(dir, 'task-steer').reason, 'steer-disabled')
+    assert.equal(receipt(dir, 'task-bad-kind').reason, 'bad-kind')
+    const missing = receipt(dir, 'task-missing-dir')
+    assert.equal(missing.ok, false)
+    assert.equal(missing.reason, 'task-failed')
+    assert.equal(missing.code, 'bad-workspace')
+  })
+
+  await test('task requests fail cleanly on a host without session creation', async () => {
+    const workspaceDir = join(root, 'task-unsupported')
+    mkdirSync(workspaceDir, { recursive: true })
+    const { dir, inbox, calls, controller } = setup()
+    delete controller.create
+    drop(dir, 'task-old-host.json', { kind: 'task', workspace: workspaceDir, text: 'x' })
+    await inbox.drain('test')
+
+    assert.equal(calls.length, 0)
+    const r = receipt(dir, 'task-old-host')
+    assert.equal(r.ok, false)
+    assert.equal(r.reason, 'task-failed')
+    assert.equal(r.code, 'task-unsupported')
   })
 
   await test('a delivery failure is recorded with its code and never retried', async () => {
@@ -209,6 +336,7 @@ try {
     await inbox.refreshIndex(true)
     const index = JSON.parse(readFileSync(join(dir, 'sessions.json'), 'utf8'))
     assert.equal(index.count, 2)
+    assert.deepEqual(index.capabilities, ['prompt', 'task'])
     assert.deepEqual(index.items.map((item) => item.sessionId), ['session-a', 'session-b'])
     assert.equal(index.items[1].running, true)
   })
@@ -248,6 +376,19 @@ try {
     const index = JSON.parse(readFileSync(join(dir, 'sessions.json'), 'utf8'))
     assert.equal(index.count, 0)
     assert.deepEqual(index.sources, { sessionController: 0 }, 'the index names where its numbers came from')
+  })
+
+  await test('leaves pending requests untouched while the Session service is still booting', async () => {
+    const dir = join(root, `case-${caseIndex += 1}`)
+    mkdirSync(dir, { recursive: true })
+    const { cfg } = readInboxConfig({ dir })
+    const cold = createInbox({ ctx: { get: () => undefined }, cfg, log: () => {} })
+    drop(dir, 'boot-request.json', { sessionId: 'session-target', text: '启动后再投递' })
+
+    const first = await cold.drain('boot')
+    assert.deepEqual(first, [])
+    assert.ok(existsSync(join(dir, 'boot-request.json')), 'the request must not be claimed or failed while services are cold')
+    assert.ok(!existsSync(join(dir, 'receipts', 'boot-request.json')))
   })
 
   await test('config parsing is defensive and reports ignored keys', () => {

@@ -4,9 +4,28 @@
 
 发布记录与比较链接见 [Releases](https://github.com/heswy/dsh-plugin-codex-bridge/releases)。
 
-## [Unreleased]
+## [0.2.0] - 2026-12-29
+
+### 新增
+
+- **桌面插件内建新任务派发**：投递箱新增 `kind: "task"` 请求（`workspace` + 可选 `title` + `text`）。运行中的 DSH 桌面宿主复用/注册工作区、创建并命名会话，再以 `queue` 投递首条消息，不需要另起 DSH Web 宿主或认证；回执包含 `sessionId` / `workspaceId` / `workspacePath` / `title` / `textSha256`。
+- `sessions.json` 发布 `capabilities`（`prompt`、`task`），发送端可据此协商；`codex2dsh` 的 `relay.py` 新增 `task` 命令，优先走桌面插件，旧插件/不可用时回退 `new_task.py` 独立宿主流程。
+- `codex2dsh` skill 增加“何时派发、何时自己完成”的分工规则，并明确“需要派发时由 Codex App 调用 skill，不需要则 Codex 自己做”。
 
 ### 修复
+
+- **DSH 0.4 工作区兼容**：DSH 0.4 的 `workspaceRegistry.list()` 实体不再暴露 `path`，工作区目录改由 `environments.mainDirectory(defaultEnvironmentId)` 解析。此前每次对账都会把已有工作区误判为缺失、重复 `create()` 并上报“新增”，`doctor` 的 `entity.workspace.path` 也失败；现在兼容 0.2 的 `entity.path` 与 0.4 的 environment 路径。
+- **DSH 0.4 连接契约**：`connection.fetch.register` 补充 `requestBody: 'buffered'`（0.4 的 `ConnectionFetchRoute` 必填字段）。
+- **会话归组**：跳过 `origin` 为 `subagent` / `side` 的会话，不再把它们挂到工作区，也不会用纯子代理会话目录推断工作区。
+- **投递箱幂等与安全**：校验请求 `id`（防路径穿越）；同一 `id` 已有回执时丢弃重复请求，不再重复创建会话/投递；`send.mjs` 校验 id、拒绝覆盖不同内容的待处理请求、原子发布请求并复用已有回执；发送端列表隐藏 `subagent` / `side`。
+- **冷启动不丢请求**：`sessionController` 尚未就绪时，投递箱本轮不取件、不把暂态启动失败写成永久失败回执，留待下一秒或桌面就绪后重试。
+
+### 文档
+
+- README（中英文）、`codex2dsh` skill 与投递箱协议同步说明 Codex App 的接入方式（skill + shell，正向回传依赖 App 自带 `codex queue` CLI）、桌面 `task` 派发流程与 DSH 0.4 兼容边界。
+- 修正 `dsh2codex` README 中不存在的独立仓库安装地址与 Python 版本说明（3.9+）。
+
+### 修复（承接 0.1.0 后的未发布改动）
 
 - 点刷新后工作区出现了、但外部宿主新建的**对话**没进来：工作区归组原来只处理“成员为空”的记录，于是“在已有会话的工作区里新建的对话”永远不会被记账，一直停在“未分组”。现在对每个工作区都重新断言 cwd 匹配的会话：已在账上的跳过（幂等），由注册表自身的 `attachSession` 复核 `header.cwd`。
 - 外部新建的对话不会自动出现在桌面：会话目录是按连接拉取的客户端投影，客户端没有刷新接口（服务目录里没有 `connection`，也没有会话列表刷新方法）。新增配置 `clientRefresh`（默认 `true`）：点击刷新成功后重载视图，使按钮等同于「工作区对账 + 重新拉取视图」；`'on-change'` 恢复成只在对账确有变化时重载，`false` 关闭。
@@ -45,5 +64,5 @@
 
 <!-- 下面两条链接指向 v0.1.0 tag：在 tag 推送前它们会解析到 404（悬空链接），发版推送 tag 后自动生效，届时无需改动。 -->
 
-[Unreleased]: https://github.com/heswy/dsh-plugin-codex-bridge/compare/v0.1.0...HEAD
+[0.2.0]: https://github.com/yushihang/dsh-plugin-codex-bridge/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/heswy/dsh-plugin-codex-bridge/releases/tag/v0.1.0

@@ -33,13 +33,13 @@ jobs:
       - name: 打包契约（包名 / bundle 清单 / 客户端注册 id）
         run: node tests/manifest.mjs
 
-      - name: 工作区对账与删除记忆（17 条）
+      - name: 工作区对账与删除记忆（21 条）
         run: node tests/harness.mjs
 
-      - name: 投递箱（12 条）
+      - name: 投递箱（17 条）
         run: node tests/inbox.mjs
 
-      - name: 端到端：真发送端 CLI ↔ 真投递箱（5 条）
+      - name: 端到端：真发送端 CLI ↔ 真投递箱（7 条）
         run: node tests/relay-e2e.mjs
 
   skills:
@@ -56,3 +56,6 @@ jobs:
 
       - name: codex2dsh —— 模拟宿主离线测试
         run: python3 codex-skills/codex2dsh/scripts/test_new_task.py
+
+      - name: codex2dsh —— 桌面投递箱 task 客户端测试
+        run: python3 codex-skills/codex2dsh/scripts/test_relay.py

@@ -29,7 +29,7 @@ DSH 的一条会话**只有一个写者**：桌面窗口打开某条会话时会
 ### 1. 发现会话（只读）
 
 ```sh
-node /Users/orange/Documents/deepseek-harness/dsh-plugin-codex-bridge/tools/send.mjs --list
+node <repo>/tools/send.mjs --list
 ```
 
 输出形如（`●` = 该会话正在跑，`○` = 空闲）：
@@ -37,9 +37,9 @@ node /Users/orange/Documents/deepseek-harness/dsh-plugin-codex-bridge/tools/send
 ```
 # 80 条会话，索引生成于 10/13/2026, 6:40:00 PM
 ● session-6018fb61-1a57-41c5-97bf-26fc169c38bb
-    /Users/orange/Documents/deepseek-harness/default-workspace
+    <workspace-path>
 ○ session-7502f96e-6e67-42dd-9994-ef3d51b4b326
-    /Users/orange/Orange Field/YichunLab Desktop-worktrees/layer-decomposition
+    <worktree-path>
 ```
 
 也可以直接读 `~/.dsh/inbox/sessions.json`（字段：`sessionId` / `cwd` / `running` / `blank` /
@@ -48,7 +48,7 @@ node /Users/orange/Documents/deepseek-harness/dsh-plugin-codex-bridge/tools/send
 ### 2. 投递指令（写）
 
 ```sh
-node /Users/orange/Documents/deepseek-harness/dsh-plugin-codex-bridge/tools/send.mjs \
+node <repo>/tools/send.mjs \
   --session session-7502f96e-6e67-42dd-9994-ef3d51b4b326 \
   --text "PR #10 的审查意见：……请在本分支修复并补回归。" \
   --from codex
@@ -117,7 +117,7 @@ node /Users/orange/Documents/deepseek-harness/dsh-plugin-codex-bridge/tools/send
 
 | 项 | 值 |
 |---|---|
-| 插件目录 | `/Users/orange/Documents/deepseek-harness/dsh-plugin-codex-bridge/` |
+| 插件目录 | `<repo>/`（安装副本由 DSH 插件管理器管理） |
 | 宿主半 | `lib/index.js`（对账 + 路由 + 定时器）、`lib/inbox.js`（投递箱） |
 | 客户端半 | `lib/client.js`（侧栏刷新按钮） |
 | 装在哪 | `~/.dsh/profiles/desktop/cordis.patch.yml` → 行 id `workspace-sync` |

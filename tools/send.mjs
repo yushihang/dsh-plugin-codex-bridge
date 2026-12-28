@@ -16,7 +16,7 @@
  *   { sessionId, text, mode?: 'queue' | 'steer' (default queue), id?, from? }
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, linkSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
@@ -31,7 +31,9 @@ const flag = (name, fallback = null) => {
 
 const home = process.env.DSH_HOME ?? join(homedir(), '.dsh')
 const dir = typeof flag('dir') === 'string' ? flag('dir') : join(home, 'inbox')
-const timeoutMs = Number.parseInt(String(flag('timeout', '60')), 10) * 1000
+const timeoutSeconds = Number.parseInt(String(flag('timeout', '60')), 10)
+const timeoutMs = (Number.isFinite(timeoutSeconds) && timeoutSeconds > 0 ? timeoutSeconds : 60) * 1000
+const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/
 
 if (args.includes('--help') || args.includes('-h')) {
   console.log([
@@ -65,7 +67,7 @@ if (args.includes('--list')) {
     process.exit(2)
   }
   for (const item of value.items) {
-    if (item.origin === 'subagent') continue
+    if (item.origin === 'subagent' || item.origin === 'side') continue
     console.log(`${item.running ? '●' : '○'} ${item.sessionId}\n    ${item.cwd ?? '(无目录)'}${item.blank ? '  [空会话]' : ''}`)
   }
   process.exit(0)
@@ -82,25 +84,88 @@ if (typeof sessionId !== 'string' || typeof text !== 'string') {
 const mode = flag('mode', 'queue')
 const from = flag('from', 'cli')
 const id = typeof flag('id') === 'string' ? flag('id') : `relay-${Date.now()}-${randomBytes(3).toString('hex')}`
+if (!SAFE_ID.test(id)) {
+  console.error('--id 只能包含字母、数字、点、下划线和连字符，且以字母或数字开头（不能含路径分隔符或 ..）')
+  process.exit(2)
+}
 
 mkdirSync(dir, { recursive: true, mode: 0o700 })
 const requestPath = join(dir, `${id}.json`)
-writeFileSync(requestPath, `${JSON.stringify({ id, sessionId, text, mode, from }, null, 2)}\n`, { mode: 0o600 })
-console.log(`已投递请求 ${id} → ${requestPath}`)
-
 const receiptPath = join(dir, 'receipts', `${id}.json`)
+
+const printReceipt = (receipt) => {
+  console.log(JSON.stringify(receipt, null, 2))
+  if (receipt.ok === true) {
+    if (receipt.kind === 'task' && typeof receipt.sessionId === 'string') {
+      console.log(`任务已接受：sessionId=${receipt.sessionId}（接受不代表任务完成）`)
+    }
+    if (receipt.queuedBehindRunningTurn === true) {
+      console.log('说明：目标会话正在跑一轮，这条消息已排队，等本轮结束后才会被处理——没有打断它。')
+    }
+    process.exit(0)
+  }
+  process.exit(1)
+}
+
+// The id is the idempotency key. A receipt from an earlier delivery proves this
+// instruction was already consumed; never send it a second time.
+if (existsSync(receiptPath)) {
+  const existing = JSON.parse(readFileSync(receiptPath, 'utf8'))
+  if (typeof existing.sessionId === 'string' && existing.sessionId !== sessionId) {
+    console.error(`--id ${id} 已被另一条会话使用（${existing.sessionId}）；请换一个 id`)
+    process.exit(2)
+  }
+  printReceipt(existing)
+}
+
+const request = { id, sessionId, text, mode, from }
+const samePending = (existing) => existing !== null && typeof existing === 'object'
+  && existing.sessionId === sessionId && existing.text === text
+  && (existing.mode ?? 'queue') === mode && (existing.from ?? 'cli') === from && (existing.id ?? id) === id
+
+let written = false
+if (existsSync(requestPath)) {
+  let existing = null
+  try {
+    existing = JSON.parse(readFileSync(requestPath, 'utf8'))
+  } catch { /* treat unreadable pending file as different content */ }
+  if (!samePending(existing)) {
+    console.error(`同一 id 已有不同内容的待处理请求：${requestPath}；拒绝覆盖`)
+    process.exit(2)
+  }
+  console.log(`复用已有待处理请求 ${id} → ${requestPath}`)
+} else {
+  const tempPath = join(dir, `.relay-${process.pid}-${randomBytes(4).toString('hex')}.tmp`)
+  writeFileSync(tempPath, `${JSON.stringify(request, null, 2)}\n`, { mode: 0o600 })
+  try {
+    try {
+      linkSync(tempPath, requestPath)
+      written = true
+    } catch (error) {
+      if (error?.code !== 'EEXIST') throw error
+      let existing = null
+      try {
+        existing = JSON.parse(readFileSync(requestPath, 'utf8'))
+      } catch { /* handled below */ }
+      if (!samePending(existing)) {
+        console.error(`同一 id 已有不同内容的待处理请求：${requestPath}；拒绝覆盖`)
+        process.exit(2)
+      }
+      console.log(`复用已有待处理请求 ${id} → ${requestPath}`)
+    }
+  } finally {
+    try {
+      unlinkSync(tempPath)
+    } catch { /* best effort */ }
+  }
+}
+if (written) console.log(`已投递请求 ${id} → ${requestPath}`)
+
 const deadline = Date.now() + timeoutMs
 while (Date.now() < deadline) {
   if (existsSync(receiptPath)) {
     const receipt = JSON.parse(readFileSync(receiptPath, 'utf8'))
-    console.log(JSON.stringify(receipt, null, 2))
-    if (receipt.ok === true) {
-      if (receipt.queuedBehindRunningTurn === true) {
-        console.log('说明：目标会话正在跑一轮，这条消息已排队，等本轮结束后才会被处理——没有打断它。')
-      }
-      process.exit(0)
-    }
-    process.exit(1)
+    printReceipt(receipt)
   }
   await new Promise((resolve) => setTimeout(resolve, 250))
 }

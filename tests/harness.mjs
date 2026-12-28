@@ -72,7 +72,9 @@ const registryFile = (workspaces) => {
  * entities implement the two members the plugin relies on (`sessionIds`,
  * `attachSession`) with the same validation the real registry performs.
  */
-const mount = ({ config = {}, live = [], externalWorkspaces = null, sessionCwds = [], failing = new Set(), dropServices = [] } = {}) => {
+const mount = ({
+  config = {}, live = [], externalWorkspaces = null, sessionCwds = [], failing = new Set(), dropServices = [], modernRegistry = false,
+} = {}) => {
   const created = []
   const attached = []
   caseState += 1
@@ -82,12 +84,18 @@ const mount = ({ config = {}, live = [], externalWorkspaces = null, sessionCwds 
   // Sessions: a bare path string (no id ⇒ cannot be attached) or {cwd, id}.
   const sessions = sessionCwds.map((entry, index) => (typeof entry === 'string'
     ? { cwd: entry, id: null }
-    : { cwd: entry.cwd, id: entry.id ?? `session-mock-${index}` }))
+    : { cwd: entry.cwd, id: entry.id ?? `session-mock-${index}`, origin: entry.origin }))
   const sessionById = new Map(sessions.filter((session) => session.id !== null).map((session) => [session.id, session]))
 
+  let envSeq = 0
+  const envPaths = new Map()
   const makeEntity = (path, sessionIds = []) => {
+    envSeq += 1
+    const envId = `env-mock-${envSeq}`
+    envPaths.set(envId, path)
     const entity = {
-      path,
+      id: `workspace-mock-${envSeq}`,
+      defaultEnvironmentId: envId,
       get sessionIds() { return sessionIds },
       async attachSession(sessionId) {
         const session = sessionById.get(sessionId)
@@ -97,6 +105,9 @@ const mount = ({ config = {}, live = [], externalWorkspaces = null, sessionCwds 
         attached.push({ path, sessionId })
       },
     }
+    // DSH 0.2 exposed the folder directly on the entity; DSH 0.4 only exposes
+    // the default environment id and resolves its main directory on the registry.
+    if (!modernRegistry) entity.path = path
     return entity
   }
 
@@ -108,6 +119,13 @@ const mount = ({ config = {}, live = [], externalWorkspaces = null, sessionCwds 
 
   const registry = {
     list: () => [...liveMap.values()],
+    environments: {
+      mainDirectory(environmentId) {
+        const path = envPaths.get(environmentId)
+        if (path === undefined) throw new Error(`unknown environment ${environmentId}`)
+        return path
+      },
+    },
     create: async (path) => {
       if (failing.has(path)) throw new Error(`create refused: ${path}`)
       created.push(path)
@@ -122,11 +140,22 @@ const mount = ({ config = {}, live = [], externalWorkspaces = null, sessionCwds 
     get(key) {
       if (key === 'workspaceRegistry') return registry
       if (dropServices.includes(key)) return undefined
-      if (key === 'sessionQuery') return { listSessions: async () => sessions.map((session) => ({ header: { cwd: session.cwd, id: session.id } })) }
+      if (key === 'sessionQuery') {
+        return {
+          listSessions: async () => sessions.map((session) => ({
+            header: { cwd: session.cwd, id: session.id, ...(session.origin === undefined ? {} : { origin: session.origin }) },
+          })),
+        }
+      }
       if (key === 'sessionController') {
         return {
-          list: async () => ({ items: sessions.map((session) => ({ sessionId: session.id, cwd: session.cwd, running: false })) }),
+          list: async () => ({ items: sessions.map((session) => ({
+            sessionId: session.id, cwd: session.cwd, running: false,
+            ...(session.origin === undefined ? {} : { origin: session.origin }),
+          })) }),
           prompt: async () => ({ accepted: true }),
+          create: async () => ({ sessionId: 'session-created-mock' }),
+          rename: async (request) => ({ title: request.title, seq: 0 }),
         }
       }
       if (key === 'connection') {
@@ -340,6 +369,50 @@ try {
     const status = await readStatus(mounted)
     assert.equal(status.lastRun.added.length, 1)
     assert.ok(status.lastRun.attached.length + status.lastRun.attachFailed.length === 1)
+  })
+
+  await test('recognises DSH 0.4 workspaces by defaultEnvironmentId (no .path field)', async () => {
+    const target = dir('modern-shape')
+    const file = registryFile({ a: { path: target, title: 'modern' } })
+    const mounted = mount({
+      modernRegistry: true,
+      live: [{ path: target, sessionIds: ['session-old'] }],
+      sessionCwds: [{ cwd: target, id: 'session-old' }, { cwd: target, id: 'session-new' }],
+      externalWorkspaces: file,
+    })
+    await settle(() => mounted.attached.length === 1, 'modern workspace session attach')
+    const status = await readStatus(mounted)
+    assert.deepEqual(mounted.created, [], 'a live 0.4 workspace must not be re-created')
+    assert.equal(status.lastRun.alreadyRegistered, 1)
+    assert.equal(status.lastRun.added.length, 0)
+    assert.equal(status.doctor.ok, true, `failing: ${JSON.stringify(status.doctor.checks.filter((entry) => !entry.ok))}`)
+    assert.ok(status.doctor.checks.some((entry) => entry.id === 'entity.workspace.path' && entry.ok))
+    assert.ok(status.doctor.checks.some((entry) => entry.id === 'entity.workspace.id' && entry.ok))
+  })
+
+  await test('skips subagent and side conversations when accounting Workspace membership', async () => {
+    const target = dir('subagent-cwd')
+    const mounted = mount({
+      live: [target],
+      sessionCwds: [
+        { cwd: target, id: 'session-main' },
+        { cwd: target, id: 'session-sub', origin: 'subagent' },
+        { cwd: target, id: 'session-side', origin: 'side' },
+      ],
+    })
+    await settle(() => mounted.attached.length === 1, 'only the main session is attached')
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    assert.deepEqual(mounted.attached.map((entry) => entry.sessionId), ['session-main'])
+  })
+
+  await test('subagent-only session directories never become Workspaces', async () => {
+    const target = dir('subagent-only')
+    const mounted = mount({
+      sessionCwds: [{ cwd: target, id: 'session-sub', origin: 'subagent' }],
+      config: { includeUngroupedSessions: true },
+    })
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    assert.deepEqual(mounted.created, [])
   })
 
   await test('a failing create is recorded and does not abort the rest of the pass', async () => {

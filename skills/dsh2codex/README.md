@@ -22,12 +22,14 @@ DSH 干完活 → 通知 Codex review。反向通道（Codex 派活/回意见给
 Skill 目录就是它的安装单位，拷进任一 DSH 会扫描的 skill 根目录即可（用户级 `~/.dsh/skills/`，或项目级 `<项目>/.dsh/skills/`）：
 
 ```sh
-git clone https://github.com/heswy/dsh2codex.git ~/.dsh/skills/dsh2codex
+git clone https://github.com/yushihang/dsh-plugin-codex-bridge.git /tmp/dsh-plugin-codex-bridge
+mkdir -p ~/.dsh/skills
+cp -R /tmp/dsh-plugin-codex-bridge/skills/dsh2codex ~/.dsh/skills/
 ```
 
-也可直接把 `dsh2codex/` 整个目录拷到 `~/.dsh/skills/` 下。要求：
+也可直接把 `skills/dsh2codex/` 整个目录拷到 `~/.dsh/skills/` 下。要求：
 
-- Python 3.8+（只用标准库）
+- Python 3.9+（只用标准库；脚本使用 `str.removesuffix`）
 - `git`
 - Codex CLI（能 `queue --thread --message`）—— macOS 上随 ChatGPT 桌面版自带
 

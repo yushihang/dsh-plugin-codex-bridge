@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Codex Bridge",
+    "description": "Sync external DSH workspaces and relay messages from Codex or other agents into desktop sessions, or let the desktop host create/reuse a workspace and session for a new task."
+  }
+}

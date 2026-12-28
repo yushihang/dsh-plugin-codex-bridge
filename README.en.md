@@ -25,9 +25,11 @@ Send review feedback to the original development session for fixes and verificat
 
 For workflows where Codex handles planning and review while DSH development sessions handle implementation. This project supplies the communication channels; the user determines task scope, developer selection, and authorization for Git operations and releases.
 
+Codex App connects through skills: `codex2dsh` lets Codex decide when to hand an independent implementation, fix, or verification task to DSH. New tasks go straight to the running DSH desktop plugin, whose host reuses/registers the workspace, creates the session, and queues the first prompt. No second DSH web host and no GUI automation are involved. When DSH finishes, `dsh2codex` calls the Codex App-bundled `codex queue` CLI to notify the supervisor conversation.
+
 | Stage | How it works |
 |---|---|
-| **01 · Dispatch** | Codex uses `codex2dsh` to register a workspace, create a session, and send an authorized task. |
+| **01 · Dispatch** | Codex uses `codex2dsh` to hand an authorized new task to the running DSH desktop plugin, which creates/reuses the workspace and session and queues the first prompt (older plugins can fall back to an independent host). |
 | **02 · Develop** | DSH implements and verifies in the task workspace. The plugin brings externally registered workspaces into the desktop sidebar. |
 | **03 · Review** | After the developer commits, pushes, and opens a PR, `dsh2codex` validates Git state and notifies the specified Codex thread. |
 | **04 · Refine** | Within existing authorization, Codex sends review feedback to the original DSH session for fixes and verification. |
@@ -39,7 +41,7 @@ DSH sessions follow a **single-writer** model. When the desktop holds a session'
 | Component | What it provides | Install in |
 |---|---|---|
 | **DSH plugin** | Periodic workspace reconciliation, manual refresh, a file inbox, and receipts. Messages queue by default without interrupting the current turn. | DSH plugin manager |
-| **`codex2dsh`** | Workspace and development-session creation; task and review-feedback delivery to the original session. | Codex skill directory |
+| **`codex2dsh`** | Preferred desktop-plugin workspace/session creation and task delivery; review-feedback delivery to the original session; legacy independent-host fallback. | Codex skill directory |
 | **`dsh2codex`** | Validation of pushed Git state; delivery of verification summaries and PR information to the supervisor thread. A notification ledger handles deduplication. | DSH skill directory |
 
 The plugin and both skills can be installed independently. The plugin uses only Node.js built-ins: **zero npm runtime dependencies**.
@@ -48,14 +50,14 @@ The plugin and both skills can be installed independently. The plugin uses only 
 
 ### 1. Prepare the environment
 
-Use DSH `0.2.0-rc.2` and Node.js 20+. The full bidirectional workflow also requires Python 3.10+, Git, and a Codex CLI that supports `queue --thread --message`. See [compatibility and boundaries](#compatibility-and-boundaries).
+This fork is tested with **DSH `0.4.0-rc.1`** and keeps `0.2.0-rc.2` workspace/route compatibility paths; Node.js 20+ is required. The full bidirectional workflow also requires Python 3.10+ (`dsh2codex` needs 3.9+), Git, and a Codex CLI that supports `queue --thread --message` (the one bundled with Codex/ChatGPT desktop works; `dsh2codex`'s `--probe` checks it read-only). See [compatibility and boundaries](#compatibility-and-boundaries).
 
 ### 2. Install the DSH plugin
 
 Open **Settings → Plugins → Add plugin** and enter the repository URL:
 
 ```text
-https://github.com/heswy/dsh-plugin-codex-bridge
+https://github.com/yushihang/dsh-plugin-codex-bridge
 ```
 
 An absolute path to a local checkout also works. Confirm that the plugin is enabled and keep the DSH desktop running.
@@ -65,7 +67,7 @@ An absolute path to a local checkout also works. Confirm that the plugin is enab
 Get the repository and copy each skill to its application's skill directory:
 
 ```sh
-git clone https://github.com/heswy/dsh-plugin-codex-bridge.git
+git clone https://github.com/yushihang/dsh-plugin-codex-bridge.git
 cd dsh-plugin-codex-bridge
 
 mkdir -p ~/.dsh/skills ~/.codex/skills
@@ -74,6 +76,8 @@ cp -R codex-skills/codex2dsh ~/.codex/skills/
 ```
 
 These commands use the default directories; adjust paths for custom data or skill locations. For a one-way workflow, omit the skill for the other direction.
+
+Codex normally discovers user skills under `~/.codex/skills/`; start a new Codex conversation after copying so the skill catalog refreshes. You can either ask Codex explicitly to hand a task to DSH or let it choose under the division-of-labour guidance you give it.
 
 ### 4. Check readiness
 
@@ -88,7 +92,24 @@ python3 skills/dsh2codex/scripts/notify.py --probe
 
 The session index updates roughly every 10 seconds by default. Check its timestamp, target session ID, and working directory; the file's existence alone does not establish current delivery readiness. `--probe` checks CLI capability without sending a notification.
 
+To dispatch new tasks directly from Codex, verify that the `sessions.json` written by this fork's desktop plugin has `capabilities` containing `task`.
+
 ## Examples
+
+### Dispatch a new DSH task (recommended for Codex App)
+
+After delegation is authorized in Codex, the `codex2dsh` skill runs this (or run it manually):
+
+```sh
+python3 ~/.codex/skills/codex2dsh/scripts/relay.py task \
+  --workspace '/absolute/path/to/existing-directory' \
+  --title 'Task title' \
+  --text-file '/absolute/path/to/task.md' \
+  --id 'codex-task-001' \
+  --timeout 30
+```
+
+The running DSH desktop plugin reuses/registers the workspace, creates and names the session inside the desktop host, then queues the prompt (include the supervisor thread UUID and handoff contract in the text, as the `codex2dsh` skill describes). Only a receipt with `ok:true, accepted:true` confirms acceptance; the receipt returns `sessionId` and `workspaceId` for follow-ups via `relay.py send --session '<sessionId>' ...`. Reuse the same `--id` when retrying the same logical task.
 
 ### Send review feedback to the original DSH session
 
@@ -190,16 +211,17 @@ Choose either manual mounting or installation through the plugin manager to avoi
 
 | Component | Requirements and validation scope |
 |---|---|
-| DSH plugin | Targets DSH `0.2.0-rc.2`; Node.js 20+. Documented hands-on testing on macOS; plugin CI is configured for Linux and macOS. |
+| DSH plugin | This fork targets **DSH `0.4.0-rc.1`** (tested) and retains `0.2.0-rc.2` workspace-path/connection-route compatibility; Node.js 20+; `task` requests require `sessionController.create`; plugin CI covers Linux and macOS. |
 | `dsh2codex` | Python **3.9+**, Git, and a Codex CLI supporting `queue --thread --message`; check with `--probe`. |
-| `codex2dsh` | Python 3.10+ and DSH CLI/host access. The task-creation script uses POSIX `fcntl`. |
+| `codex2dsh` | Python 3.10+; recommended in the Codex App skill directory (`~/.codex/skills/`) using the DSH desktop plugin; the fallback path needs an authenticated DSH host. The task-creation script uses POSIX `fcntl`. |
 | Platforms and hosting | Windows is unverified. Handoff repository and PR URL validation supports `github.com`. |
 
 - **Synchronization:** Polling and manual refresh. Once the plugin is loaded, external workspace synchronization needs no desktop restart. Host code changes require a restart or reinstallation.
 - **Workspace lifecycle:** Adds missing local registrations. Session-directory inference is off by default, and deletion memory is persisted. Explicit registrations in the shared file can still override deletion memory.
 - **Shared writes:** Concurrent host writes to `workspace.json` may still overwrite one another. Periodic reconciliation does not provide cross-process transactions.
 - **Session ownership:** Writes go through the owning host. On `session/writer-held` or an uncertain outcome, inspect ownership and receipts.
-- **Compatibility checks:** The plugin depends on internal DSH service contracts. Runtime `doctor` checks report drift; the absence of a version gate does not imply compatibility with every DSH version.
+- **Compatibility checks:** The plugin depends on internal DSH service contracts. Runtime `doctor` checks report drift; the absence of a version gate does not imply compatibility with every DSH version. This fork reads DSH 0.4 workspace directories from the default environment and skips subagent/side sessions when accounting workspace membership.
+- **How Codex App is connected:** Codex App → DSH uses a user skill executed through shell, with no GUI automation. DSH → Codex App relies on the Codex App-bundled CLI that supports `queue --thread --message` and its local daemon; it is not a pure App API integration.
 - **Authorization:** The plugin does not automatically commit, push, create PRs, merge, or publish. Use the skills within the user's authorized task scope.
 
 ## Documentation
@@ -225,6 +247,7 @@ node tests/inbox.mjs
 node tests/relay-e2e.mjs
 python3 skills/dsh2codex/tests/test_notify.py
 python3 codex-skills/codex2dsh/scripts/test_new_task.py
+python3 codex-skills/codex2dsh/scripts/test_relay.py
 ```
 
 Preview local workspace candidates without mutation: `node tests/dry-run.mjs`. See [ci.yml](.github/workflows/ci.yml) for the CI definition.

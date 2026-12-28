@@ -144,6 +144,26 @@ try {
       'the request file stays in the inbox when nobody consumes it',
     )
   })
+
+  await test('a reused request id returns the existing receipt without a second prompt', async () => {
+    const dir = join(root, 'idempotent')
+    const { calls, stop } = owner(dir)
+    const first = await run(['--dir', dir, '--session', 'session-other', '--text', '一次', '--id', 'same-id', '--timeout', '15'])
+    const second = await run(['--dir', dir, '--session', 'session-other', '--text', '二次', '--id', 'same-id', '--timeout', '15'])
+    stop()
+    assert.equal(first.code, 0, first.stderr)
+    assert.equal(second.code, 0, second.stderr)
+    assert.equal(calls.length, 1, 'same id must not reach the Session twice')
+    assert.equal(calls[0].content[0].text, '一次')
+    assert.equal(parseReceipt(second.stdout).id, 'same-id')
+  })
+
+  await test('--id rejects path separators and traversal', async () => {
+    const dir = join(root, 'bad-id')
+    const result = await run(['--dir', dir, '--session', 'session-other', '--text', 'x', '--id', '../escape', '--timeout', '1'])
+    assert.equal(result.code, 2)
+    assert.match(result.stderr, /--id/)
+  })
 } finally {
   rmSync(root, { recursive: true, force: true })
 }

@@ -26,6 +26,8 @@
 
 **永不重命名、永不重排、永不归档、永不删除任何工作区。**
 
+> **DSH 0.4 兼容（本 fork）**：0.4 的 `workspaceRegistry.list()` 返回的实体不再带 `path`，目录改由 `registry.environments.mainDirectory(workspace.defaultEnvironmentId)` 取得。本 fork 同时识别 `entity.path`（0.2）与 environment 路径（0.4）；否则每轮都会把已有工作区误判为缺失而重复 `create()`，`doctor` 的 `entity.workspace.path` 自检也会失败。另外 0.4 的 `connection.fetch.register` 要求 `requestBody` 字段，本 fork 已补充。
+
 ## 删除会被记住（为什么需要这一层）
 
 DSH 删除工作区时**不动文件夹、不动会话历史**——被删掉的工作区的会话会显示在"未分组"下，

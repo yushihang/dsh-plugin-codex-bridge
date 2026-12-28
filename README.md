@@ -25,9 +25,11 @@
 
 适合用 Codex 负责规划与审查、用 DSH 开发会话负责实施的工作流。项目提供协作通道；任务范围、开发者选择、Git 操作与发布仍由用户授权决定。
 
+Codex App 通过 skill 接入：`codex2dsh` 让 Codex 判断何时把独立的实现/修复/验证任务交给 DSH；新任务直接投入运行中的 DSH 桌面插件，由桌面宿主创建/复用工作区、创建会话并投递首条消息。不需要另起 DSH Web 宿主，也不做 GUI 自动化。DSH 完成后由 `dsh2codex` 调用 Codex App 自带的 `codex queue` CLI 交回原主管对话。
+
 | 阶段 | 协作方式 |
 |---|---|
-| **01 · 派发任务** | Codex 通过 `codex2dsh` 登记工作区、创建会话并投递已授权的任务。 |
+| **01 · 派发任务** | Codex 通过 `codex2dsh` 把已授权的新任务交给运行中的 DSH 桌面插件；插件创建/复用工作区与会话并投递首条任务（旧插件可回退独立宿主）。 |
 | **02 · 独立开发** | DSH 在任务工作区实施与验证；插件把外部登记的工作区同步到桌面侧栏。 |
 | **03 · 交回审查** | 开发者完成提交、推送与 PR 后，`dsh2codex` 校验 Git 状态并通知指定的 Codex 对话。 |
 | **04 · 原会话修复** | Codex 在已有授权范围内，把审查意见投递回原 DSH 会话，继续修复与验证。 |
@@ -39,7 +41,7 @@ DSH 的会话遵循**单写者**约束：桌面持有会话写锁时，另一个
 | 组件 | 提供的能力 | 安装位置 |
 |---|---|---|
 | **DSH 插件** | 工作区定期同步、手动刷新、文件投递箱与回执。默认消息排队，不打断当前轮次。 | DSH 插件管理器 |
-| **`codex2dsh`** | 创建工作区与开发会话，向原会话投递任务或审查意见。 | Codex 的 skill 目录 |
+| **`codex2dsh`** | 优先经桌面插件创建/复用工作区与会话并投递任务；向原会话投递审查意见；兼容旧独立宿主流程。 | Codex 的 skill 目录 |
 | **`dsh2codex`** | 校验已推送的 Git 状态，把验证摘要与 PR 信息交回主管对话。通知账本用于去重。 | DSH 的 skill 目录 |
 
 插件与两个 skill 可以独立安装。插件只使用 Node.js 内置模块，**零 npm 运行时依赖**。
@@ -48,14 +50,14 @@ DSH 的会话遵循**单写者**约束：桌面持有会话写锁时，另一个
 
 ### 1. 准备环境
 
-使用 DSH `0.2.0-rc.2` 与 Node.js 20+。完整双向协作还需要 Python 3.10+、Git，以及支持 `queue --thread --message` 的 Codex CLI。详见[兼容性与边界](#兼容性与边界)。
+DSH 插件本 fork 在 **DSH `0.4.0-rc.1`** 上实测，并保留 `0.2.0-rc.2` 的工作区/路由兼容路径；要求 Node.js 20+。完整双向协作还需要 Python 3.10+（`dsh2codex` 为 3.9+）、Git，以及支持 `queue --thread --message` 的 Codex CLI（Codex/ChatGPT 桌面版自带即可，`dsh2codex` 的 `--probe` 可只读核验）。详见[兼容性与边界](#兼容性与边界)。
 
 ### 2. 安装 DSH 插件
 
 在 **设置 → 插件 → 添加插件** 中输入仓库地址：
 
 ```text
-https://github.com/heswy/dsh-plugin-codex-bridge
+https://github.com/yushihang/dsh-plugin-codex-bridge
 ```
 
 也可使用本地仓库的绝对路径。安装后确认插件已启用，并保持 DSH 桌面运行。
@@ -65,7 +67,7 @@ https://github.com/heswy/dsh-plugin-codex-bridge
 获取仓库，并分别复制到两个应用的 skill 目录：
 
 ```sh
-git clone https://github.com/heswy/dsh-plugin-codex-bridge.git
+git clone https://github.com/yushihang/dsh-plugin-codex-bridge.git
 cd dsh-plugin-codex-bridge
 
 mkdir -p ~/.dsh/skills ~/.codex/skills
@@ -74,6 +76,8 @@ cp -R codex-skills/codex2dsh ~/.codex/skills/
 ```
 
 以上使用默认目录；自定义数据或 skill 目录时请调整路径。仅使用单向协作时，可跳过另一方向的 skill。
+
+Codex 通常从 `~/.codex/skills/` 发现用户 skill；复制后新建一个 Codex 对话以刷新技能目录。你可以在 Codex 里直接说“把这个任务交给 DSH 做”，也可以按你给 Codex 的分工约定让它自行判断哪些任务交给 DSH、哪些自己完成。
 
 ### 4. 确认通道就绪
 
@@ -88,7 +92,24 @@ python3 skills/dsh2codex/scripts/notify.py --probe
 
 会话索引默认约每 10 秒更新。确认生成时间、目标会话 ID 与工作目录；索引存在本身不能证明当前可投递。`--probe` 只检查 CLI 能力，不发送通知。
 
+若要用 Codex 直接派发新任务，确认本 fork 桌面插件生成的 `sessions.json` 中 `capabilities` 包含 `task`。
+
 ## 使用示例
+
+### 向 DSH 派发新任务（Codex App 推荐）
+
+在 Codex 中授权派发后，由 `codex2dsh` skill 执行（或手动调用）：
+
+```sh
+python3 ~/.codex/skills/codex2dsh/scripts/relay.py task \
+  --workspace '/absolute/path/to/existing-directory' \
+  --title '任务标题' \
+  --text-file '/absolute/path/to/task.md' \
+  --id 'codex-task-001' \
+  --timeout 30
+```
+
+运行中的 DSH 桌面插件会复用/注册工作区、在桌面宿主内创建并命名会话，然后以 `queue` 投递正文（正文应包含主管 thread UUID 与交回约定，见 `codex2dsh` skill）。只有回执 `ok:true, accepted:true` 才表示已接受；回执同时带回 `sessionId` 与 `workspaceId`，后续审查意见用 `relay.py send --session '<sessionId>' ...` 投回同一会话。同一逻辑任务重试必须复用同一 `--id`。
 
 ### 向原 DSH 会话投递审查意见
 
@@ -190,16 +211,17 @@ python3 skills/dsh2codex/scripts/notify.py \
 
 | 组件 | 要求与验证范围 |
 |---|---|
-| DSH 插件 | 面向 DSH `0.2.0-rc.2`；Node.js 20+；macOS 有实测记录，插件 CI 配置覆盖 Linux 与 macOS。 |
+| DSH 插件 | 本 fork 面向 **DSH `0.4.0-rc.1`**（已实测）并保留 `0.2.0-rc.2` 工作区路径/连接路由兼容；Node.js 20+；`task` 请求需要 `sessionController.create`；插件 CI 配置覆盖 Linux 与 macOS。 |
 | `dsh2codex` | Python **3.9+**、Git、支持 `queue --thread --message` 的 Codex CLI；用 `--probe` 检查。 |
-| `codex2dsh` | Python 3.10+ 与 DSH CLI/宿主；创建任务脚本使用 POSIX `fcntl`。 |
+| `codex2dsh` | Python 3.10+；推荐装入 Codex App 的 skill 目录（`~/.codex/skills/`），经 DSH 桌面插件投递；回退路径需要可认证 DSH 宿主。创建任务脚本使用 POSIX `fcntl`。 |
 | 平台与托管 | Windows 未验证；交回仓库与 PR URL 校验支持 `github.com`。 |
 
 - **同步机制：** 使用轮询与手动刷新。插件加载后，同步外部工作区无需重启桌面；修改宿主代码需要重启或重新安装生效。
 - **工作区生命周期：** 仅补充本地缺失的登记。默认关闭会话目录推断，并持久化删除记忆；共享文件中的显式登记仍可覆盖删除记忆。
 - **共享写入：** 多宿主同时写 `workspace.json` 仍可能后写覆盖。插件定期对账，不提供跨进程事务。
 - **会话所有权：** 写入由持锁宿主执行。遇到 `session/writer-held` 或不确定结果时，应检查所有权与回执。
-- **兼容性检查：** 插件依赖 DSH 内部服务契约，运行时 `doctor` 检查并报告漂移；没有版本闸门不代表兼容所有 DSH 版本。
+- **兼容性检查：** 插件依赖 DSH 内部服务契约，运行时 `doctor` 检查并报告漂移；没有版本闸门不代表兼容所有 DSH 版本。本 fork 已修正 DSH 0.4 将工作区目录移入 environment 后的读取方式，并跳过 subagent/side 会话归组。
+- **Codex App 接入方式：** 反向（Codex App → DSH）由 Codex App 读取用户 skill 并通过 shell 运行脚本，不依赖 GUI 自动化；正向（DSH → Codex App）依赖 Codex App 自带且支持 `queue --thread --message` 的 CLI 与本地 daemon，不是纯 App API 集成。
 - **授权范围：** 插件不自动提交、推送、创建 PR、合并或发布。两个 skill 仅在用户授权的任务范围内使用。
 
 ## 文档导航
@@ -225,6 +247,7 @@ node tests/inbox.mjs
 node tests/relay-e2e.mjs
 python3 skills/dsh2codex/tests/test_notify.py
 python3 codex-skills/codex2dsh/scripts/test_new_task.py
+python3 codex-skills/codex2dsh/scripts/test_relay.py
 ```
 
 只读预演本机候选工作区：`node tests/dry-run.mjs`。CI 定义见 [ci.yml](.github/workflows/ci.yml)。

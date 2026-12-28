@@ -1,13 +1,15 @@
 {
   "name": "dsh-plugin-codex-bridge",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "把别的 DSH 进程注册的工作区同步进正在运行的桌面窗口，并提供一个文件投递箱，让外部驱动（Codex 等）向桌面持有的会话投递消息：不需要重启，不抢会话写锁。",
+  "description": "把别的 DSH 进程注册的工作区同步进正在运行的桌面窗口，并提供文件投递箱：外部驱动（Codex 等）可向桌面持有的会话投递消息，或让桌面宿主创建/复用工作区与会话并投递新任务；不抢会话写锁，也不需要第二个 DSH 宿主。",
   "type": "module",
   "main": "lib/index.js",
   "exports": {
     ".": "./lib/index.js",
     "./client": "./lib/client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
     "./package.json": "./package.json"
   },
   "files": [
@@ -15,8 +17,12 @@
     "tools/",
     "docs/",
     "tests/",
+    "locale/*.json",
+    "icon.svg",
     "cordis.patch.yml",
     "README.md",
+    "README.en.md",
+    "CHANGELOG.md",
     "skills/",
     "codex-skills/"
   ],
