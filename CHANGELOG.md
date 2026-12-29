@@ -8,6 +8,7 @@
 
 ### 新增
 
+- **按 Session 设置实际模型与推理等级**：桌面插件 `task`/`send` 请求支持可选 `model` 与 `reasoningEffort`，新增 `modelSelection` 能力声明；宿主通过 `sessionController.resolveAgent()` + Agent `model.select()` 应用并回读核实，使用 `llm` 模型目录与 `resolveCallConfig()` 校验。只修改目标 Session，不调用会写全局默认的 `sessionController.selectModel()`。`relay.py` 的 `task`/`send` 新增 `--model` / `--reasoning-effort`，支持新会话与已有会话的 Low、能力协商、回执实际值核对和失败回执。
 - **桌面插件内建新任务派发**：投递箱新增 `kind: "task"` 请求（`workspace` + 可选 `title` + `text`）。运行中的 DSH 桌面宿主复用/注册工作区、创建并命名会话，再以 `queue` 投递首条消息，不需要另起 DSH Web 宿主或认证；回执包含 `sessionId` / `workspaceId` / `workspacePath` / `title` / `textSha256`。
 - `sessions.json` 发布 `capabilities`（`prompt`、`task`），发送端可据此协商；`codex2dsh` 的 `relay.py` 新增 `task` 命令，优先走桌面插件，旧插件/不可用时回退 `new_task.py` 独立宿主流程。
 - `codex2dsh` skill 增加“何时派发、何时自己完成”的分工规则，并明确“需要派发时由 Codex App 调用 skill，不需要则 Codex 自己做”。

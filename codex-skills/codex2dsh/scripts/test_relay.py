@@ -58,6 +58,8 @@ class RelayTaskTests(unittest.TestCase):
         self.assertEqual(request['mode'], 'queue')
         self.assertEqual(request['id'], 'task-1')
         self.assertEqual(request['from'], 'codex')
+        self.assertNotIn('model', request)
+        self.assertNotIn('reasoningEffort', request)
         # Same id and content reuses the pending request instead of creating another one.
         again = run(*self.task_args(), '--timeout', '0.2')
         self.assertEqual(again.returncode, 2)
@@ -120,6 +122,151 @@ class RelayTaskTests(unittest.TestCase):
         output = json.loads(result.stdout)
         self.assertEqual([item['sessionId'] for item in output['items']], ['session-main'])
         self.assertEqual(output['count'], 1)
+
+    def test_task_model_and_low_are_published_only_when_host_advertises_model_selection(self):
+        self.write_index(['task', 'modelSelection'])
+        args = self.task_args(request_id='task-low') + [
+            '--model', 'deepseek-flash', '--reasoning-effort', 'Low', '--timeout', '0.2',
+        ]
+        result = run(*args)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        request = json.loads((self.inbox / 'task-low.json').read_text(encoding='utf-8'))
+        self.assertEqual(request['model'], 'deepseek-flash')
+        self.assertEqual(request['reasoningEffort'], 'low')
+        self.assertIn('request-written', result.stdout)
+
+        again = run(*args)
+        self.assertEqual(again.returncode, 2)
+        self.assertIn('existing-request-reused', again.stdout)
+        self.assertEqual(json.loads((self.inbox / 'task-low.json').read_text(encoding='utf-8')), request)
+
+    def test_task_model_selection_is_refused_when_host_lacks_capability(self):
+        self.write_index(['task'])
+        result = run(*self.task_args(request_id='task-low') + [
+            '--reasoning-effort', 'low', '--timeout', '0.2',
+        ])
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('unsupported-host', result.stdout)
+        self.assertFalse((self.inbox / 'task-low.json').exists())
+
+    def test_task_receipt_with_matching_low_selection_is_accepted(self):
+        text = self.text_file.read_text(encoding='utf-8')
+        receipt = {
+            'ok': True, 'accepted': True, 'kind': 'task', 'id': 'task-low',
+            'sessionId': 'session-123', 'workspaceId': 'workspace-1',
+            'workspacePath': str(self.workspace.resolve()), 'title': '标题',
+            'textSha256': hashlib.sha256(text.encode('utf-8')).hexdigest(),
+            'requestedModelSelection': {'model': 'deepseek-flash', 'reasoningEffort': 'low'},
+            'modelSelection': {
+                'provider': 'deepseek-account', 'model': 'deepseek-flash', 'reasoningEffort': 'low',
+            },
+        }
+        (self.inbox / 'receipts' / 'task-low.json').write_text(json.dumps(receipt), encoding='utf-8')
+        result = run(*self.task_args(request_id='task-low') + [
+            '--model', 'deepseek-flash', '--reasoning-effort', 'low',
+        ])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('session-123', result.stdout)
+
+    def test_existing_receipt_with_different_or_unrecorded_selection_is_rejected(self):
+        text = self.text_file.read_text(encoding='utf-8')
+        base = {
+            'ok': True, 'accepted': True, 'kind': 'task', 'id': 'task-low',
+            'sessionId': 'session-123', 'workspaceId': 'workspace-1',
+            'workspacePath': str(self.workspace.resolve()), 'title': '标题',
+            'textSha256': hashlib.sha256(text.encode('utf-8')).hexdigest(),
+            'requestedModelSelection': {'model': 'deepseek-flash', 'reasoningEffort': 'low'},
+            'modelSelection': {
+                'provider': 'deepseek-account', 'model': 'deepseek-flash', 'reasoningEffort': 'low',
+            },
+        }
+        receipt_path = self.inbox / 'receipts' / 'task-low.json'
+        receipt_path.write_text(json.dumps(base), encoding='utf-8')
+        different = run(*self.task_args(request_id='task-low') + [
+            '--model', 'deepseek-flash', '--reasoning-effort', 'high',
+        ])
+        self.assertEqual(different.returncode, 1)
+        self.assertIn('different reasoning effort', different.stdout)
+
+        legacy = dict(base)
+        legacy.pop('requestedModelSelection')
+        legacy.pop('modelSelection')
+        receipt_path.write_text(json.dumps(legacy), encoding='utf-8')
+        missing = run(*self.task_args(request_id='task-low') + [
+            '--model', 'deepseek-flash', '--reasoning-effort', 'low',
+        ])
+        self.assertEqual(missing.returncode, 1)
+        self.assertIn('does not record model selection', missing.stdout)
+
+    def test_failure_receipt_for_unsupported_effort_is_shown_clearly(self):
+        text = self.text_file.read_text(encoding='utf-8')
+        receipt = {
+            'ok': False, 'accepted': False, 'kind': 'task', 'id': 'task-bad-effort',
+            'sessionId': None, 'workspaceId': None, 'workspacePath': str(self.workspace.resolve()),
+            'title': '标题', 'textSha256': hashlib.sha256(text.encode('utf-8')).hexdigest(),
+            'requestedModelSelection': {'reasoningEffort': 'minimal'},
+            'reason': 'model-selection-failed', 'code': 'unsupported-reasoning-effort',
+            'message': 'model does not support reasoning effort "minimal"',
+        }
+        (self.inbox / 'receipts' / 'task-bad-effort.json').write_text(json.dumps(receipt), encoding='utf-8')
+        result = run(*self.task_args(request_id='task-bad-effort') + ['--reasoning-effort', 'minimal'])
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('unsupported-reasoning-effort', result.stdout)
+        self.assertIn('model-selection-failed', result.stdout)
+
+    def test_send_model_and_low_are_published_and_need_capability(self):
+        items = [{'sessionId': 'session-main', 'cwd': str(self.workspace), 'origin': None}]
+        self.write_index(['prompt', 'modelSelection'], items)
+        args = [
+            'send', '--dir', str(self.inbox), '--id', 'send-low', '--session', 'session-main',
+            '--text-file', str(self.text_file), '--model', 'deepseek-flash',
+            '--reasoning-effort', 'low', '--timeout', '0.2',
+        ]
+        result = run(*args)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        request = json.loads((self.inbox / 'send-low.json').read_text(encoding='utf-8'))
+        self.assertEqual(request['sessionId'], 'session-main')
+        self.assertEqual(request['model'], 'deepseek-flash')
+        self.assertEqual(request['reasoningEffort'], 'low')
+
+        self.write_index(['prompt'], items)
+        result = run('send', '--dir', str(self.inbox), '--id', 'send-unsupported', '--session',
+                     'session-main', '--text-file', str(self.text_file), '--reasoning-effort', 'low')
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('unsupported-host', result.stdout)
+        self.assertFalse((self.inbox / 'send-unsupported.json').exists())
+
+    def test_send_receipt_reports_effective_selection_and_rejects_mismatch(self):
+        items = [{'sessionId': 'session-main', 'cwd': str(self.workspace), 'origin': None}]
+        self.write_index(['prompt', 'modelSelection'], items)
+        text = self.text_file.read_text(encoding='utf-8')
+        receipt = {
+            'ok': True, 'accepted': True, 'id': 'send-low', 'sessionId': 'session-main',
+            'requestedModelSelection': {'reasoningEffort': 'low'},
+            'modelSelection': {
+                'provider': 'deepseek-account', 'model': 'deepseek-flash', 'reasoningEffort': 'low',
+            },
+        }
+        (self.inbox / 'receipts' / 'send-low.json').write_text(json.dumps(receipt), encoding='utf-8')
+        result = run('send', '--dir', str(self.inbox), '--id', 'send-low', '--session',
+                     'session-main', '--text-file', str(self.text_file), '--reasoning-effort', 'low')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        wrong_effective = dict(receipt)
+        wrong_effective['modelSelection'] = {
+            'provider': 'deepseek-account', 'model': 'deepseek-flash', 'reasoningEffort': 'high',
+        }
+        (self.inbox / 'receipts' / 'send-low.json').write_text(
+            json.dumps(wrong_effective), encoding='utf-8')
+        mismatch = run('send', '--dir', str(self.inbox), '--id', 'send-low', '--session',
+                       'session-main', '--text-file', str(self.text_file), '--reasoning-effort', 'low')
+        self.assertEqual(mismatch.returncode, 1)
+        self.assertIn('effective reasoning effort', mismatch.stdout)
+
+    def test_blank_model_or_effort_is_a_usage_error(self):
+        for flag in ('--model', '--reasoning-effort'):
+            result = run(*self.task_args() + [flag, '   '])
+            self.assertEqual(result.returncode, 2, result.stderr)
 
 
 if __name__ == '__main__':

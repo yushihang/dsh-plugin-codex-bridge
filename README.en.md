@@ -106,10 +106,12 @@ python3 ~/.codex/skills/codex2dsh/scripts/relay.py task \
   --title 'Task title' \
   --text-file '/absolute/path/to/task.md' \
   --id 'codex-task-001' \
+  --model 'deepseek-flash' \
+  --reasoning-effort 'low' \
   --timeout 30
 ```
 
-The running DSH desktop plugin reuses/registers the workspace, creates and names the session inside the desktop host, then queues the prompt (include the supervisor thread UUID and handoff contract in the text, as the `codex2dsh` skill describes). Only a receipt with `ok:true, accepted:true` confirms acceptance; the receipt returns `sessionId` and `workspaceId` for follow-ups via `relay.py send --session '<sessionId>' ...`. Reuse the same `--id` when retrying the same logical task.
+The running DSH desktop plugin reuses/registers the workspace, creates and names the session inside the desktop host, then queues the prompt (include the supervisor thread UUID and handoff contract in the text, as the `codex2dsh` skill describes). Optional `--model` and `--reasoning-effort` set the actual model and reasoning effort for that session only (DSH 0.4 DeepSeek offers `off`, `low`, `high`, `max`; omitted options keep the current configuration and unsupported values fail clearly) and require `modelSelection` in the index capabilities. Only a receipt with `ok:true, accepted:true` confirms acceptance; the receipt returns `sessionId` and `workspaceId` (plus the effective `modelSelection` when requested) for follow-ups via `relay.py send --session '<sessionId>' ...`, which accepts the same optional flags for that session only. Reuse the same `--id` when retrying the same logical task.
 
 ### Send review feedback to the original DSH session
 

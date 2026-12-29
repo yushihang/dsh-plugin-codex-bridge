@@ -89,3 +89,17 @@ dsh-plugin-codex-bridge: import failed: bundle script …&rev=… failed to load
 - 不删除、不重命名、不归档工作区；
 - 不自动合码、不自动发布、不自动创建 PR；
 - 不做无限重试：结果不可确认时**停下**（投递箱写回执；交回通知写 `unknown` 并停止重发）。
+
+## 按 Session 设置模型与推理等级（为什么不用 `sessionController.selectModel`）
+
+DSH 0.4 的 `sessionController.selectModel(request)` 在调用 `agent.model.select(selection)` 之后，还会异步调用 `agentDefaultModel.saveSelection(selection)` 写回 profile 的全局默认模型。这不符合"只改目标 Session、不改全局默认"的要求，因此桥接插件不调用它。
+
+插件在宿主内使用 DSH 官方公开接口完成同样的事：
+
+1. 读取只读的 `agentDefaultModel.currentSelection()`（新建会话的基础）或 `agent.model.current()`（已有会话的基础）；
+2. 通过 `llm.listProviders()` / `llm.listModels(provider)` 检查请求的模型在实时目录中（支持裸模型 id 与 `provider/model`）；
+3. 通过 `llm.resolveCallConfig(selection)` 校验模型与推理等级，并从返回值取实际生效的默认等级；
+4. 通过 `sessionController.resolveAgent(sessionId)` 获取目标会话的 live Agent（若另一宿主持锁会得到 `session/writer-held`，不抢锁、不创建替代会话），再调用 `agent.model.select(selection)` 写入仅属于该 Session 的 `model/selection` 事件，并回读 `agent.model.current()` 核实；
+5. 回执写 `requestedModelSelection`、实际 `modelSelection` 与 `previousModelSelection`；不支持的值返回 `model-selection-failed` 与具体 `code` / `details`，不会静默忽略。
+
+DSH 0.4 当前 DeepSeek 模型目录可选的推理等级是 `off`、`low`、`high`、`max`；不同 provider/model 的等级集合由模型元数据决定，插件运行时动态校验。`sessions.json` 的 `capabilities` 只有在宿主具备上述接口时才声明 `modelSelection`，`relay.py` 据此拒绝向旧宿主发布带模型参数的请求。

@@ -6,23 +6,25 @@
 
 ## 请求
 
-向已有会话：
+向已有会话（`model`、`reasoningEffort` 可选，默认不传时保持原行为）：
 
 ```json
-{"sessionId":"session-example","text":"用户已授权的正文","mode":"queue","id":"codex-example-001","from":"codex"}
+{"sessionId":"session-example","text":"用户已授权的正文","mode":"queue","id":"codex-example-001","from":"codex","model":"deepseek-flash","reasoningEffort":"low"}
 ```
 
 新建/复用工作区并创建会话（要求宿主索引 `capabilities` 包含 `task`）：
 
 ```json
-{"kind":"task","workspace":"/abs/existing/dir","title":"任务标题","text":"用户已授权的正文","mode":"queue","id":"codex-task-001","from":"codex"}
+{"kind":"task","workspace":"/abs/existing/dir","title":"任务标题","text":"用户已授权的正文","mode":"queue","id":"codex-task-001","from":"codex","model":"deepseek-flash","reasoningEffort":"low"}
 ```
 
 `id` 同时是幂等键和文件名，限制为安全字母/数字/点/下划线/连字符，不含路径或 `.`/`..`。原子发布完整 JSON，不让宿主读到半文件。默认 text 上限 200000 UTF-8 字节。`task` 的 `workspace` 必须是已存在目录的绝对路径，`title` 可选且非空时不超过 500 字符，`mode` 只能是 `queue`。
 
+`model` 可选，为 DSH 当前模型目录中的模型 id 或 `provider/model`；`reasoningEffort` 可选，规范化为小写（DSH 0.4 当前 DeepSeek 模型目录支持 `off`、`low`、`high`、`max`，实际以宿主查询到的模型目录为准）。请求设置这些字段前，`sessions.json` 的 `capabilities` 必须包含 `modelSelection`；否则 relay 返回 `unsupported-host` 且不发布请求。`relay.py` 在发布前校验语法，宿主在应用前校验模型/等级；不支持的值返回 `reason:"model-selection-failed"` 和明确 `code`（`unsupported-reasoning-effort`、`model-unavailable`、`ambiguous-model`、`model-selection-unsupported` 等），不会静默忽略。
+
 ## 回执
 
-`receipts/<id>.json` 给出 `ok`/`accepted`/`sessionId`/`mode`/`from`，以及 `queuedBehindRunningTurn` 或 `code`/`reason`/`message`。`task` 回执还包含 `kind:"task"`、`workspaceId`、`workspacePath`、`title`、`textSha256`（以及标题设置失败时的 `warnings`）。同一 id 已有回执时宿主不会再次投递或再次创建会话。
+`receipts/<id>.json` 给出 `ok`/`accepted`/`sessionId`/`mode`/`from`，以及 `queuedBehindRunningTurn` 或 `code`/`reason`/`message`。`task` 回执还包含 `kind:"task"`、`workspaceId`、`workspacePath`、`title`、`textSha256`（以及标题设置失败时的 `warnings`）。请求了模型/等级时，回执包含 `requestedModelSelection`、成功后的实际 `modelSelection:{provider,model,reasoningEffort}` 和 `previousModelSelection`；失败时包含 `reason:"model-selection-failed"`、`code`、`message`，可用 `details.availableReasoningEfforts` 等字段。宿主用 Agent 的 per-Session 模型选择事件应用变更，不改全局默认或其它 Session；helper 会核对已有回执的请求值及成功回执的实际 `modelSelection`，不一致/缺失会报错。同一 id 已有回执时宿主不会再次投递、再次选模型或再次创建会话。
 
 `rejected/<id>.json` 是被拒请求原件。`sessions.json` 给出 `generatedAt`/`count`/`capabilities`/`items`，其中 `items` 含 sessionId、cwd、origin、running 等；客户端应排除 `origin` 为 `subagent`/`side` 的条目。
 

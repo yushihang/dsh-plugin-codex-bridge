@@ -106,10 +106,12 @@ python3 ~/.codex/skills/codex2dsh/scripts/relay.py task \
   --title '任务标题' \
   --text-file '/absolute/path/to/task.md' \
   --id 'codex-task-001' \
+  --model 'deepseek-flash' \
+  --reasoning-effort 'low' \
   --timeout 30
 ```
 
-运行中的 DSH 桌面插件会复用/注册工作区、在桌面宿主内创建并命名会话，然后以 `queue` 投递正文（正文应包含主管 thread UUID 与交回约定，见 `codex2dsh` skill）。只有回执 `ok:true, accepted:true` 才表示已接受；回执同时带回 `sessionId` 与 `workspaceId`，后续审查意见用 `relay.py send --session '<sessionId>' ...` 投回同一会话。同一逻辑任务重试必须复用同一 `--id`。
+运行中的 DSH 桌面插件会复用/注册工作区、在桌面宿主内创建并命名会话，然后以 `queue` 投递正文（正文应包含主管 thread UUID 与交回约定，见 `codex2dsh` skill）。可选 `--model`/`--reasoning-effort` 会在该会话上设置实际模型与推理等级（DSH 0.4 当前 DeepSeek 支持 `off`/`low`/`high`/`max`；不传保持原配置，不支持的值明确报错）；需要索引 `capabilities` 包含 `modelSelection`。只有回执 `ok:true, accepted:true` 才表示已接受；回执同时带回 `sessionId` 与 `workspaceId`（指定模型时含实际 `modelSelection`），后续审查意见用 `relay.py send --session '<sessionId>' ...` 投回同一会话（也可带同样参数只改该会话的模型/等级）。同一逻辑任务重试必须复用同一 `--id`。
 
 ### 向原 DSH 会话投递审查意见
 

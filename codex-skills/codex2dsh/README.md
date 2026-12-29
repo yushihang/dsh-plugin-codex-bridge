@@ -1,11 +1,11 @@
 # codex2dsh
 
-让主管 Codex（包括 Codex App）根据自身与 DSH（DeepSeek）的能力评估，把明确的独立实现、修复与验证任务交给 DeepSeek Harness（DSH），并把结果交回主管 review。
+让主管 Codex（包括 Codex App）根据自身与 DSH（DeepSeek）的能力评估，把明确的独立实现、修复与验证任务交给 DeepSeek Harness（DSH），并可为目标 Session 指定实际模型与推理等级（例如 Low），最后把结果交回主管 review。
 
 ## 包含什么
 
 - `codex2dsh/SKILL.md`：何时派发/何时自己完成、授权与身份、新任务与续作流程、回执与停止条件。
-- `scripts/relay.py`：桌面投递箱客户端，支持 `list`、`send`（向已有会话）、`task`（让桌面宿主创建工作区/会话并投递首条任务）、`status`。
+- `scripts/relay.py`：桌面投递箱客户端，支持 `list`、`send`（向已有会话）、`task`（让桌面宿主创建工作区/会话并投递首条任务）、`status`；`task`/`send` 均支持可选 `--model` 与 `--reasoning-effort`。
 - `scripts/new_task.py`：旧版独立 Web 宿主直连流程（DSH 0.2 实测；0.4 需先核验内部 RPC）。
 - `scripts/test_relay.py`、`scripts/test_new_task.py`：离线/模拟测试，不创建真实 DSH 任务、不调用模型。
 - `references/`：交回约定、直连宿主、投递箱合同与新建流程。
@@ -22,10 +22,19 @@ python3 scripts/relay.py task \
   --title '任务标题' \
   --text-file '/abs/task.md' \
   --id 'codex-task-001' \
+  --model 'deepseek-flash' \
+  --reasoning-effort 'low' \
   --timeout 30
 ```
 
-桌面插件会在自己的宿主内复用/注册工作区、创建并命名会话，然后以 `queue` 投递首条消息；回执 `ok:true, accepted:true` 并带回 `sessionId`/`workspaceId`。不需要另起 DSH Web 宿主或认证。之后 Codex 可用同一个 `sessionId` 继续投递审查意见，DSH 侧通过 `dsh2codex` 将结果交回原 Codex 对话。
+桌面插件会在自己的宿主内复用/注册工作区、创建并命名会话，按可选参数为该会话设置实际模型与推理等级，然后以 `queue` 投递首条消息；回执 `ok:true, accepted:true` 并带回 `sessionId`/`workspaceId`，指定了模型参数时还带回实际 `modelSelection`。不需要另起 DSH Web 宿主或认证。之后 Codex 可用同一个 `sessionId` 与 `relay.py send --reasoning-effort low` 继续投递审查意见（只修改该会话），DSH 侧通过 `dsh2codex` 将结果交回原 Codex 对话。
+
+## 模型与推理等级
+
+- `--reasoning-effort`：DSH 0.4 当前 DeepSeek 模型目录支持 `off`、`low`、`high`、`max`（大小写不敏感）；宿主按实际模型目录校验，不支持的值（如 `minimal`）明确返回 `unsupported-reasoning-effort`。
+- `--model`：DSH 模型 id（如 `deepseek-flash`、`deepseek-v4-pro`）或 `provider/model`；未传参数时保持原配置。
+- 需要桌面插件在 `sessions.json` 的 `capabilities` 中声明 `modelSelection`；旧插件会被 helper 在发布前拒绝，不会假装 Low 生效。
+- 设置只作用于目标 Session（项目/全局默认模型不变），沿用 queue、幂等 request ID、回执和单写者锁规则。
 
 ## 前提与兼容范围
 

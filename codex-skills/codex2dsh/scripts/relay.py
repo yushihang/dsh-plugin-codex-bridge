@@ -19,6 +19,7 @@ import tempfile
 import time
 
 SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,199}\Z")
+REASONING_EFFORT = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}\Z")
 
 
 def identifier(value):
@@ -38,10 +39,51 @@ def emit(value):
     print(json.dumps(value, ensure_ascii=False, indent=2), flush=True)
 
 
-def receipt_result(path, session=None):
+def check_requested_selection(receipt, model, reasoning_effort):
+    """Verify an existing receipt belongs to the same requested selection."""
+    if model is None and reasoning_effort is None:
+        return
+    requested = receipt.get("requestedModelSelection")
+    if not isinstance(requested, dict):
+        raise ValueError("Existing receipt does not record model selection; use a new ID")
+    if model is not None and requested.get("model") != model:
+        raise ValueError("Existing receipt belongs to a different model selection; use a new ID")
+    if reasoning_effort is not None and requested.get("reasoningEffort") != reasoning_effort:
+        raise ValueError("Existing receipt belongs to a different reasoning effort; use a new ID")
+
+
+def check_effective_selection(receipt, model, reasoning_effort):
+    """Require a successful receipt to prove the effective model/effort."""
+    if model is None and reasoning_effort is None:
+        return
+    if receipt.get("ok") is not True or receipt.get("accepted") is not True:
+        return
+    selection = receipt.get("modelSelection")
+    if not isinstance(selection, dict):
+        raise ValueError("Receipt did not report an applied model selection; do not treat it as effective")
+    if model is not None:
+        effective_model = selection.get("model")
+        provider = selection.get("provider")
+        if not isinstance(effective_model, str) or not effective_model:
+            raise ValueError("Receipt is missing effective model information")
+        candidates = {effective_model}
+        if isinstance(provider, str) and provider:
+            candidates.add(f"{provider}/{effective_model}")
+        if model not in candidates:
+            raise ValueError(f"Receipt reports effective model {effective_model!r}, not requested {model!r}")
+    if reasoning_effort is not None:
+        effective_effort = selection.get("reasoningEffort")
+        if not isinstance(effective_effort, str) or effective_effort.lower() != reasoning_effort:
+            raise ValueError(
+                f"Receipt reports effective reasoning effort {effective_effort!r}, not requested {reasoning_effort!r}")
+
+
+def receipt_result(path, session=None, model=None, reasoning_effort=None):
     receipt = read_json(path)
     if session is not None and receipt.get("sessionId") != session:
         raise ValueError("Existing receipt belongs to another session; do not reuse this ID")
+    check_requested_selection(receipt, model, reasoning_effort)
+    check_effective_selection(receipt, model, reasoning_effort)
     emit(receipt)
     if receipt.get("ok") is True and receipt.get("accepted") is True:
         print("Accepted, not completed. Do not resend this instruction.")
@@ -50,7 +92,7 @@ def receipt_result(path, session=None):
     return 1
 
 
-def task_receipt_result(path, workspace, title, text):
+def task_receipt_result(path, workspace, title, text, model=None, reasoning_effort=None):
     receipt = read_json(path)
     expected_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
     if (receipt.get("kind") != "task"
@@ -59,6 +101,8 @@ def task_receipt_result(path, workspace, title, text):
         raise ValueError("Existing receipt belongs to a different task; use a new ID")
     if title is not None and receipt.get("title") not in (None, title):
         raise ValueError("Existing receipt belongs to a different title; use a new ID")
+    check_requested_selection(receipt, model, reasoning_effort)
+    check_effective_selection(receipt, model, reasoning_effort)
     emit(receipt)
     if receipt.get("ok") is True and receipt.get("accepted") is True:
         print(f"Task accepted in session {receipt.get('sessionId')}; not completed. Do not resend this instruction.")
@@ -122,10 +166,26 @@ def main():
     parser.add_argument("--workspace", type=Path)
     parser.add_argument("--title")
     parser.add_argument("--text-file", type=Path)
+    parser.add_argument("--model", help="Optional DSH model id or provider/model for the target Session")
+    parser.add_argument("--reasoning-effort",
+                        help="Optional reasoning effort supported by the model (DSH DeepSeek: off, low, high, max)")
     parser.add_argument("--timeout", type=float, default=30)
     args = parser.parse_args()
     if not 0 <= args.timeout <= 60:
         parser.error("timeout must be between 0 and 60 seconds")
+    model = None
+    if args.model is not None:
+        model = args.model.strip()
+        if not model:
+            parser.error("--model must not be blank")
+        if len(model) > 200 or any(ch.isspace() or ord(ch) < 32 for ch in model):
+            parser.error("--model must not contain whitespace or control characters")
+    reasoning_effort = None
+    if args.reasoning_effort is not None:
+        reasoning_effort = args.reasoning_effort.strip().lower()
+        if not REASONING_EFFORT.fullmatch(reasoning_effort):
+            parser.error("--reasoning-effort must be a non-empty effort id such as low")
+    selection_requested = model is not None or reasoning_effort is not None
     directory = args.dir.expanduser().resolve()
     try:
         if args.command == "list":
@@ -153,22 +213,33 @@ def main():
                 parser.error("--title must not be blank when provided")
             if title is not None and len(title) > 500:
                 parser.error("--title must be at most 500 characters")
-            verify = lambda path: task_receipt_result(path, workspace, title, text)
+            verify = lambda path: task_receipt_result(path, workspace, title, text, model, reasoning_effort)
             receipt = directory / "receipts" / f"{args.id}.json"
             if receipt.exists():
                 return verify(receipt)
             index, _items = read_index(directory)
-            if "task" not in (index.get("capabilities") or []):
+            capabilities = index.get("capabilities") or []
+            if "task" not in capabilities:
                 emit({"state": "unsupported-host",
                       "note": "Installed DSH bridge plugin does not advertise task creation; update the plugin or use the direct-host flow."})
+                return 2
+            if selection_requested and "modelSelection" not in capabilities:
+                emit({"state": "unsupported-host", "id": args.id,
+                      "note": "Installed DSH bridge plugin does not advertise per-session modelSelection; update the plugin or omit --model/--reasoning-effort."})
                 return 2
             request = {"kind": "task", "workspace": workspace, "text": text, "mode": "queue",
                        "id": args.id, "from": "codex"}
             if title is not None:
                 request["title"] = title
+            if model is not None:
+                request["model"] = model
+            if reasoning_effort is not None:
+                request["reasoningEffort"] = reasoning_effort
             created = publish(request, directory)
             emit({"state": "request-written" if created else "existing-request-reused", "id": args.id,
-                  "workspace": workspace, "title": title, "mode": "queue"})
+                  "workspace": workspace, "title": title, "mode": "queue",
+                  **({"model": model} if model is not None else {}),
+                  **({"reasoningEffort": reasoning_effort} if reasoning_effort is not None else {})})
             return wait_receipt(directory, args.id, None, args.timeout, verify=verify)
         if not args.session or not args.text_file:
             parser.error("send requires --session and --text-file")
@@ -177,18 +248,29 @@ def main():
             parser.error("text must be nonblank and at most 200000 UTF-8 bytes")
         receipt = directory / "receipts" / f"{args.id}.json"
         if receipt.exists():
-            return receipt_result(receipt, args.session)
+            return receipt_result(receipt, args.session, model, reasoning_effort)
         index, items = read_index(directory)
         if index["count"] <= 0:
             emit({"state": "not-ready", "note": "No host sessions. No request written."})
             return 2
         if not any(x.get("sessionId") == args.session for x in items):
             raise ValueError("Target session absent from host index; confirm identity before sending")
+        if selection_requested and "modelSelection" not in (index.get("capabilities") or []):
+            emit({"state": "unsupported-host", "id": args.id,
+                  "note": "Installed DSH bridge plugin does not advertise per-session modelSelection; update the plugin or omit --model/--reasoning-effort."})
+            return 2
         request = {"sessionId": args.session, "text": text, "mode": "queue", "id": args.id, "from": "codex"}
+        if model is not None:
+            request["model"] = model
+        if reasoning_effort is not None:
+            request["reasoningEffort"] = reasoning_effort
         created = publish(request, directory)
         emit({"state": "request-written" if created else "existing-request-reused", "id": args.id,
-              "sessionId": args.session, "mode": "queue"})
-        return wait_receipt(directory, args.id, args.session, args.timeout)
+              "sessionId": args.session, "mode": "queue",
+              **({"model": model} if model is not None else {}),
+              **({"reasoningEffort": reasoning_effort} if reasoning_effort is not None else {})})
+        verify = lambda path: receipt_result(path, args.session, model, reasoning_effort)
+        return wait_receipt(directory, args.id, args.session, args.timeout, verify=verify)
     except FileNotFoundError as error:
         emit({"state": "unavailable", "message": str(error), "note": "Do not loop or blindly repost."})
         return 2

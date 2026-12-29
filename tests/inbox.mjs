@@ -31,7 +31,10 @@ const root = mkdtempSync(join(tmpdir(), 'wsync-inbox-'))
 let caseIndex = 0
 
 /** Fresh inbox dir + mock controller for one case. */
-const setup = ({ config = {}, sessions = [], promptImpl = null, listImpl = null, workspaceCreateImpl = null } = {}) => {
+const setup = ({
+  config = {}, sessions = [], promptImpl = null, listImpl = null, workspaceCreateImpl = null,
+  modelSetup = null,
+} = {}) => {
   const dir = join(root, `case-${caseIndex += 1}`)
   mkdirSync(dir, { recursive: true })
   const calls = []
@@ -39,6 +42,9 @@ const setup = ({ config = {}, sessions = [], promptImpl = null, listImpl = null,
   const workspaces = new Map()
   const createdSessions = []
   const renames = []
+  const modelCalls = []
+  const agents = new Map()
+  const selectionCopy = (value) => ({ ...value })
   const controller = {
     prompt: async (request, signal) => {
       // The real service's Remote wrapper opens with `signal.throwIfAborted()`,
@@ -83,9 +89,104 @@ const setup = ({ config = {}, sessions = [], promptImpl = null, listImpl = null,
       return undefined
     },
   }
+  if (modelSetup !== null) {
+    const catalog = modelSetup.providers
+    const defaultSelection = modelSetup.defaultSelection
+    const findModel = (provider, model) => (catalog[provider]?.models ?? []).find((entry) => entry.id === model)
+    const makeAgent = (sessionId, initial) => {
+      const state = { current: selectionCopy(initial) }
+      agents.set(sessionId, state)
+      return {
+        model: {
+          current: () => selectionCopy(state.current),
+          select: (selection) => {
+            modelCalls.push({ sessionId, selection: selectionCopy(selection) })
+            state.current = selectionCopy(selection)
+          },
+        },
+      }
+    }
+    for (const session of sessions) {
+      if (typeof session?.sessionId !== 'string') continue
+      makeAgent(session.sessionId, session.modelSelection ?? defaultSelection)
+    }
+    const originalCreate = controller.create
+    controller.create = async (request) => {
+      const created = await originalCreate(request)
+      makeAgent(created.sessionId, defaultSelection)
+      return created
+    }
+    controller.resolveAgent = async (sessionId) => {
+      const state = agents.get(sessionId)
+      if (state === undefined) {
+        return { error: Object.assign(new Error(`session "${sessionId}" not found`), { code: 'session/not-found' }) }
+      }
+      return { agent: makeAgent(sessionId, state.current) }
+    }
+    const llm = {
+      listProviders: () => Object.keys(catalog).map((id) => ({ id, name: catalog[id].name ?? id })),
+      listModels: async (provider) => {
+        const entry = catalog[provider]
+        if (entry === undefined) {
+          throw Object.assign(new Error(`provider "${provider}" is not registered`), { code: 'PROVIDER_UNKNOWN' })
+        }
+        return entry.models.map((model) => ({ provider, id: model.id, name: model.name ?? model.id }))
+      },
+      resolveModelInfo: async (provider, model) => {
+        const entry = findModel(provider, model)
+        if (entry === undefined) {
+          throw Object.assign(new Error(`model "${provider}/${model}" not found`), { code: 'MODEL_NOT_FOUND' })
+        }
+        const efforts = entry.efforts ?? []
+        return {
+          provider, id: model, name: entry.name ?? model,
+          ...(efforts.length === 0 ? {} : {
+            reasoning: {
+              efforts: efforts.map((id) => ({ id, name: id })),
+              ...(entry.defaultEffort === undefined ? {} : { defaultEffort: entry.defaultEffort }),
+            },
+          }),
+        }
+      },
+      resolveCallConfig: async (selection) => {
+        const entry = findModel(selection.provider, selection.model)
+        if (entry === undefined) {
+          throw Object.assign(new Error(`model "${selection.provider}/${selection.model}" not found`), { code: 'MODEL_NOT_FOUND' })
+        }
+        const efforts = entry.efforts ?? []
+        let effort = selection.reasoningEffort
+        if (effort !== undefined) {
+          if (!efforts.includes(effort)) {
+            throw Object.assign(
+              new Error(`provider "${selection.provider}" model "${selection.model}" does not support reasoning effort "${effort}"`),
+              { code: 'UNSUPPORTED_REASONING_EFFORT' },
+            )
+          }
+        } else if (entry.defaultEffort !== undefined) {
+          effort = entry.defaultEffort
+        }
+        return {
+          provider: selection.provider,
+          model: selection.model,
+          ...(effort === undefined ? {} : { reasoningEffort: effort }),
+        }
+      },
+    }
+    const agentDefaultModel = { currentSelection: () => selectionCopy(defaultSelection) }
+    const originalGet = ctx.get
+    ctx.get = (key) => {
+      if (key === 'llm') return llm
+      if (key === 'agentDefaultModel') return agentDefaultModel
+      return originalGet(key)
+    }
+  }
   const { cfg } = readInboxConfig({ dir, intervalMs: 1000, ...config })
   const inbox = createInbox({ ctx, cfg, log: (level, message) => logs.push({ level, message }) })
-  return { dir, inbox, calls, logs, controller, workspaceCreates, workspaces, createdSessions, renames }
+  return {
+    dir, inbox, calls, logs, controller, workspaceCreates, workspaces, createdSessions, renames,
+    modelCalls, getSelection: (sessionId) => agents.get(sessionId)?.current ?? null,
+    defaultSelection: () => (modelSetup === null ? null : { ...modelSetup.defaultSelection }),
+  }
 }
 
 const drop = (dir, name, value) => {
@@ -95,6 +196,24 @@ const drop = (dir, name, value) => {
 }
 
 const receipt = (dir, id) => JSON.parse(readFileSync(join(dir, 'receipts', `${id}.json`), 'utf8'))
+
+const MODEL_SETUP = {
+  defaultSelection: { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'max' },
+  providers: {
+    'deepseek-account': {
+      name: 'DeepSeek Account',
+      models: [
+        { id: 'deepseek-flash', name: 'DeepSeek Flash', efforts: ['off', 'low', 'high', 'max'], defaultEffort: 'high' },
+        { id: 'deepseek-v4-pro', name: 'DeepSeek V4 Pro', efforts: ['off', 'low', 'high', 'max'], defaultEffort: 'high' },
+        { id: 'deepseek-chat-nothink', name: 'NoThink', efforts: ['off'], defaultEffort: 'off' },
+      ],
+    },
+    'other-provider': {
+      name: 'Other',
+      models: [{ id: 'other-model', name: 'Other', efforts: ['low', 'high'], defaultEffort: 'low' }],
+    },
+  },
+}
 
 try {
   await test('delivers a queued prompt with the exact request shape and writes a receipt', async () => {
@@ -490,6 +609,214 @@ try {
     assert.equal(cfg.allowSteer, false, 'a non-boolean is ignored')
     assert.ok(warnings.some((warning) => warning.includes('nope')))
     assert.equal(readInboxConfig(undefined).cfg.enabled, true)
+  })
+
+  await test('sessions index advertises modelSelection when the host supports it', async () => {
+    const { dir, inbox } = setup({ modelSetup: MODEL_SETUP })
+    await inbox.refreshIndex(true)
+    const index = JSON.parse(readFileSync(join(dir, 'sessions.json'), 'utf8'))
+    assert.deepEqual(index.capabilities, ['prompt', 'task', 'modelSelection'])
+  })
+
+  await test('task with reasoningEffort Low applies Low to the new Session only', async () => {
+    const workspaceDir = join(root, 'task-low-workspace')
+    mkdirSync(workspaceDir, { recursive: true })
+    const { dir, inbox, calls, modelCalls, createdSessions, getSelection, defaultSelection } = setup({ modelSetup: MODEL_SETUP })
+    drop(dir, 'task-low.json', {
+      kind: 'task', workspace: workspaceDir, title: '低思考', text: '实现并验证。', reasoningEffort: 'Low',
+    })
+    const results = await inbox.drain('test')
+
+    assert.equal(results.length, 1)
+    assert.equal(results[0].ok, true)
+    assert.equal(createdSessions.length, 1)
+    assert.equal(calls.length, 1)
+    assert.deepEqual(modelCalls, [{
+      sessionId: 'session-created-1',
+      selection: { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'low' },
+    }])
+    assert.deepEqual(getSelection('session-created-1'), {
+      provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'low',
+    })
+    assert.deepEqual(defaultSelection(), MODEL_SETUP.defaultSelection, 'the profile default stays unchanged')
+    const r = receipt(dir, 'task-low')
+    assert.deepEqual(r.requestedModelSelection, { reasoningEffort: 'low' })
+    assert.deepEqual(r.modelSelection, {
+      provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'low',
+    })
+    assert.equal(r.model, 'deepseek-flash')
+    assert.equal(r.reasoningEffort, 'low')
+    assert.deepEqual(r.previousModelSelection, MODEL_SETUP.defaultSelection)
+  })
+
+  await test('send applies Low to an existing Session without touching others or the default', async () => {
+    const sessions = [
+      {
+        sessionId: 'session-a',
+        modelSelection: { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'max' },
+      },
+      {
+        sessionId: 'session-b',
+        modelSelection: { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high' },
+      },
+    ]
+    const { dir, inbox, calls, modelCalls, getSelection, defaultSelection } = setup({ sessions, modelSetup: MODEL_SETUP })
+    drop(dir, 'send-low.json', { sessionId: 'session-a', text: '继续使用低推理。', reasoningEffort: 'low' })
+    const results = await inbox.drain('test')
+
+    assert.equal(results[0].ok, true)
+    assert.equal(calls[0].request.sessionId, 'session-a')
+    assert.deepEqual(modelCalls, [{
+      sessionId: 'session-a',
+      selection: { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'low' },
+    }])
+    assert.deepEqual(getSelection('session-a'), {
+      provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'low',
+    })
+    assert.deepEqual(getSelection('session-b'), {
+      provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high',
+    })
+    assert.deepEqual(defaultSelection(), MODEL_SETUP.defaultSelection)
+    const r = receipt(dir, 'send-low')
+    assert.deepEqual(r.modelSelection, {
+      provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'low',
+    })
+    assert.equal(r.reasoningEffort, 'low')
+  })
+
+  await test('model-only selection preserves a compatible inherited effort and falls back otherwise', async () => {
+    const sessions = [
+      {
+        sessionId: 'session-compatible',
+        modelSelection: { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'max' },
+      },
+      {
+        sessionId: 'session-incompatible',
+        modelSelection: { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'max' },
+      },
+    ]
+    const { dir, inbox, getSelection } = setup({ sessions, modelSetup: MODEL_SETUP })
+    drop(dir, 'switch-pro.json', { sessionId: 'session-compatible', text: 'x', model: 'deepseek-v4-pro' })
+    drop(dir, 'switch-nothink.json', {
+      sessionId: 'session-incompatible', text: 'x', model: 'deepseek-account/deepseek-chat-nothink',
+    })
+    const results = await inbox.drain('test')
+    const byId = new Map(results.map((entry) => [entry.id, entry]))
+
+    assert.equal(byId.get('switch-pro').ok, true)
+    assert.deepEqual(getSelection('session-compatible'), {
+      provider: 'deepseek-account', model: 'deepseek-v4-pro', reasoningEffort: 'max',
+    })
+    assert.deepEqual(byId.get('switch-pro').modelSelection, {
+      provider: 'deepseek-account', model: 'deepseek-v4-pro', reasoningEffort: 'max',
+    })
+
+    assert.equal(byId.get('switch-nothink').ok, true)
+    assert.deepEqual(getSelection('session-incompatible'), {
+      provider: 'deepseek-account', model: 'deepseek-chat-nothink',
+    })
+    assert.deepEqual(byId.get('switch-nothink').modelSelection, {
+      provider: 'deepseek-account', model: 'deepseek-chat-nothink', reasoningEffort: 'off',
+    })
+  })
+
+  await test('omitting model and effort leaves existing selection and default untouched', async () => {
+    const sessions = [{
+      sessionId: 'session-low',
+      modelSelection: { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'low' },
+    }]
+    const { dir, inbox, calls, modelCalls, getSelection, defaultSelection } = setup({ sessions, modelSetup: MODEL_SETUP })
+    drop(dir, 'send-default.json', { sessionId: 'session-low', text: '保持原配置。' })
+    const results = await inbox.drain('test')
+
+    assert.equal(results[0].ok, true)
+    assert.equal(calls.length, 1)
+    assert.equal(modelCalls.length, 0)
+    assert.deepEqual(getSelection('session-low'), {
+      provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'low',
+    })
+    assert.deepEqual(defaultSelection(), MODEL_SETUP.defaultSelection)
+    assert.equal(results[0].modelSelection, undefined)
+    assert.equal(results[0].requestedModelSelection, undefined)
+  })
+
+  await test('unsupported reasoning effort rejects a task before creating a Workspace or Session', async () => {
+    const workspaceDir = join(root, 'task-bad-effort-workspace')
+    mkdirSync(workspaceDir, { recursive: true })
+    const { dir, inbox, calls, workspaceCreates, createdSessions, modelCalls } = setup({ modelSetup: MODEL_SETUP })
+    drop(dir, 'task-bad-effort.json', {
+      kind: 'task', workspace: workspaceDir, text: 'x', reasoningEffort: 'minimal',
+    })
+    const results = await inbox.drain('test')
+
+    assert.equal(results[0].ok, false)
+    assert.equal(results[0].reason, 'model-selection-failed')
+    assert.equal(results[0].code, 'unsupported-reasoning-effort')
+    assert.match(results[0].message, /minimal/)
+    assert.deepEqual(results[0].details.availableReasoningEfforts, ['off', 'low', 'high', 'max'])
+    assert.equal(calls.length, 0)
+    assert.equal(workspaceCreates.length, 0)
+    assert.equal(createdSessions.length, 0)
+    assert.equal(modelCalls.length, 0)
+  })
+
+  await test('unsupported model or effort on an existing Session rejects without changing it', async () => {
+    const sessions = [{
+      sessionId: 'session-target',
+      modelSelection: { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'max' },
+    }]
+    const { dir, inbox, calls, modelCalls, getSelection } = setup({ sessions, modelSetup: MODEL_SETUP })
+    drop(dir, 'send-bad-model.json', { sessionId: 'session-target', text: 'x', model: 'no-such-model' })
+    drop(dir, 'send-bad-effort.json', { sessionId: 'session-target', text: 'x', reasoningEffort: 'minimal' })
+    const results = await inbox.drain('test')
+    const byId = new Map(results.map((entry) => [entry.id, entry]))
+
+    assert.equal(byId.get('send-bad-model').ok, false)
+    assert.equal(byId.get('send-bad-model').code, 'model-unavailable')
+    assert.equal(byId.get('send-bad-effort').ok, false)
+    assert.equal(byId.get('send-bad-effort').code, 'unsupported-reasoning-effort')
+    assert.deepEqual(byId.get('send-bad-effort').details.availableReasoningEfforts, ['off', 'low', 'high', 'max'])
+    assert.equal(calls.length, 0)
+    assert.equal(modelCalls.length, 0)
+    assert.deepEqual(getSelection('session-target'), {
+      provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'max',
+    })
+  })
+
+  await test('host without modelSelection support fails clearly instead of silently delivering', async () => {
+    const { dir, inbox, calls } = setup()
+    drop(dir, 'prompt-no-model-support.json', {
+      sessionId: 'session-target', text: 'x', reasoningEffort: 'low',
+    })
+    const results = await inbox.drain('test')
+
+    assert.equal(results[0].ok, false)
+    assert.equal(results[0].reason, 'model-selection-failed')
+    assert.equal(results[0].code, 'model-selection-unsupported')
+    assert.equal(calls.length, 0)
+  })
+
+  await test('repeating a model-selection request id never selects or dispatches twice', async () => {
+    const workspaceDir = join(root, 'task-low-dup-workspace')
+    mkdirSync(workspaceDir, { recursive: true })
+    const { dir, inbox, calls, modelCalls, createdSessions } = setup({ modelSetup: MODEL_SETUP })
+    drop(dir, 'task-low-dup.json', {
+      kind: 'task', workspace: workspaceDir, text: 'x', model: 'deepseek-flash', reasoningEffort: 'low',
+    })
+    await inbox.drain('test')
+    drop(dir, 'task-low-dup.json', {
+      kind: 'task', workspace: workspaceDir, text: 'x', model: 'deepseek-v4-pro', reasoningEffort: 'high',
+    })
+    const second = await inbox.drain('test')
+
+    assert.equal(second[0].duplicate, true)
+    assert.equal(second[0].model, 'deepseek-flash')
+    assert.equal(second[0].reasoningEffort, 'low')
+    assert.equal(calls.length, 1)
+    assert.equal(createdSessions.length, 1)
+    assert.equal(modelCalls.length, 1)
+    assert.equal(modelCalls[0].selection.model, 'deepseek-flash')
+    assert.equal(modelCalls[0].selection.reasoningEffort, 'low')
   })
 } finally {
   rmSync(root, { recursive: true, force: true })

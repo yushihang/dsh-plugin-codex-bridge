@@ -18,16 +18,18 @@ python3 scripts/relay.py task \
   --title '<用户授权的任务标题>' \
   --text-file '<任务正文文件绝对路径>' \
   --id '<稳定唯一的任务 id>' \
+  --model 'deepseek-flash' \
+  --reasoning-effort 'low' \
   --timeout 30
 ```
 
-helper 会原子发布 `{kind:"task", workspace, title, text, mode:"queue", id, from:"codex"}` 到 `$DSH_HOME/inbox/<id>.json` 并等待回执。只有 `ok:true, accepted:true` 才算接受；回执带 `sessionId`、`workspaceId`、`workspacePath`、`textSha256` 和标题设置结果。保存这些 ID 与主管 UUID，后续续作走同一个 `sessionId`。`accepted` 不是完成，会话仍由桌面宿主承载。
+helper 会原子发布 `{kind:"task", workspace, title, text, mode:"queue", id, from:"codex"}` 到 `$DSH_HOME/inbox/<id>.json` 并等待回执；`--model` / `--reasoning-effort` 可选，分别把 `model` / `reasoningEffort` 写入请求（默认不传保持原配置）。只有 `ok:true, accepted:true` 才算接受；回执带 `sessionId`、`workspaceId`、`workspacePath`、`textSha256` 和标题设置结果，指定模型/等级时还带实际 `modelSelection`（以及 `requestedModelSelection`、`previousModelSelection`）。保存这些 ID 与主管 UUID，后续续作走同一个 `sessionId`。`accepted` 不是完成，会话仍由桌面宿主承载。
 
 同一逻辑任务重试必须复用同一 `--id`；同一 id 配不同正文/目录/标题会被 helper 或宿主拒绝。重复请求不会再次创建会话或再次投递。回执/请求未知时先 `relay.py status --id <同id>`，不要换 id 重试。
 
 ## 回退：独立 Web 宿主（旧版插件/不支持 task 时）
 
-当桌面插件不可用、旧版没有 `task` 能力或用户明确要求独立宿主时使用 `scripts/new_task.py`。这条流程已在 DSH `0.2.0-rc.2` 实测；DSH 0.4 的内部 RPC 仍按 [直连宿主](direct-host.md) 核对参数/返回形状后再用，不保证跨版本稳定。
+当桌面插件不可用、旧版没有 `task` 能力或用户明确要求独立宿主时使用 `scripts/new_task.py`。这条流程已在 DSH `0.2.0-rc.2` 实测；DSH 0.4 的内部 RPC 仍按 [直连宿主](direct-host.md) 核对参数/返回形状后再用，不保证跨版本稳定。`new_task.py` 不支持 `--model`/`--reasoning-effort`，不要用独立宿主回退声称已设置 Low。
 
 ### 确定授权与目录
 
