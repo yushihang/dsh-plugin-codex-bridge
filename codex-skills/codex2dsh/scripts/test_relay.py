@@ -268,6 +268,48 @@ class RelayTaskTests(unittest.TestCase):
             result = run(*self.task_args() + [flag, '   '])
             self.assertEqual(result.returncode, 2, result.stderr)
 
+    def test_status_and_send_find_archived_receipts(self):
+        archive = self.inbox / 'archive' / '2026-12'
+        archive.mkdir(parents=True)
+        receipt = {
+            'ok': True, 'accepted': True, 'id': 'archived-1',
+            'sessionId': 'session-main', 'mode': 'queue',
+        }
+        (archive / 'archived-1.json').write_text(json.dumps(receipt), encoding='utf-8')
+        self.write_index(['prompt', 'task'], [
+            {'sessionId': 'session-main', 'cwd': str(self.workspace), 'origin': None},
+        ])
+        status = run('status', '--dir', str(self.inbox), '--id', 'archived-1', '--timeout', '0.2')
+        self.assertEqual(status.returncode, 0, status.stderr)
+        self.assertIn('session-main', status.stdout)
+        self.assertNotIn('awaiting-receipt', status.stdout)
+
+        send = run('send', '--dir', str(self.inbox), '--id', 'archived-1', '--session',
+                   'session-main', '--text-file', str(self.text_file), '--timeout', '0.2')
+        self.assertEqual(send.returncode, 0, send.stderr)
+        self.assertIn('session-main', send.stdout)
+        self.assertFalse((self.inbox / 'archived-1.json').exists())
+
+    def test_task_finds_archived_receipt_without_republishing(self):
+        archive = self.inbox / 'archive' / '2026-12'
+        archive.mkdir(parents=True)
+        text = self.text_file.read_text(encoding='utf-8')
+        receipt = {
+            'ok': True, 'accepted': True, 'kind': 'task', 'id': 'task-archived',
+            'sessionId': 'session-123', 'workspaceId': 'workspace-1',
+            'workspacePath': str(self.workspace.resolve()), 'title': '标题',
+            'textSha256': hashlib.sha256(text.encode('utf-8')).hexdigest(),
+            'requestedModelSelection': {'reasoningEffort': 'low'},
+            'modelSelection': {
+                'provider': 'deepseek-account', 'model': 'deepseek-flash', 'reasoningEffort': 'low',
+            },
+        }
+        (archive / 'task-archived.json').write_text(json.dumps(receipt), encoding='utf-8')
+        result = run(*self.task_args(request_id='task-archived') + ['--reasoning-effort', 'low'])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('session-123', result.stdout)
+        self.assertFalse((self.inbox / 'task-archived.json').exists())
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

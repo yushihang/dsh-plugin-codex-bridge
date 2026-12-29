@@ -120,18 +120,40 @@ def read_index(directory):
 
 
 def wait_receipt(directory, request_id, session, timeout, verify=None):
-    receipt = directory / "receipts" / f"{request_id}.json"
+    hot_receipt = directory / "receipts" / f"{request_id}.json"
+    archived_receipt = None
+    if not hot_receipt.exists():
+        archived_receipt = find_receipt(directory, request_id)
     deadline = time.monotonic() + timeout
     while True:
-        if receipt.exists():
+        receipt = hot_receipt if hot_receipt.exists() else archived_receipt
+        if receipt is not None and receipt.exists():
             return verify(receipt) if verify is not None else receipt_result(receipt, session)
         if time.monotonic() >= deadline:
             emit({"state": "awaiting-receipt", "id": request_id,
                   "pendingFileExists": (directory / f"{request_id}.json").exists(),
-                  "receiptPath": str(receipt),
+                  "receiptPath": str(hot_receipt),
                   "note": "May be pending or already consumed. Check this ID; do not repost or change ID."})
             return 2
         time.sleep(min(0.25, max(0, deadline - time.monotonic())))
+
+
+def find_receipt(directory, request_id):
+    """Find a consumed request's receipt in the hot directory or the archive."""
+    hot = directory / "receipts" / f"{request_id}.json"
+    if hot.exists():
+        return hot
+    archive = directory / "archive"
+    if not archive.is_dir():
+        return None
+    target = f"{request_id}.json"
+    try:
+        for path in sorted(archive.rglob(target)):
+            if path.is_file():
+                return path
+    except OSError:
+        return None
+    return None
 
 
 def publish(request, directory):
@@ -214,9 +236,9 @@ def main():
             if title is not None and len(title) > 500:
                 parser.error("--title must be at most 500 characters")
             verify = lambda path: task_receipt_result(path, workspace, title, text, model, reasoning_effort)
-            receipt = directory / "receipts" / f"{args.id}.json"
-            if receipt.exists():
-                return verify(receipt)
+            existing = find_receipt(directory, args.id)
+            if existing is not None:
+                return verify(existing)
             index, _items = read_index(directory)
             capabilities = index.get("capabilities") or []
             if "task" not in capabilities:
@@ -246,9 +268,9 @@ def main():
         text = args.text_file.read_text(encoding="utf-8")
         if not text.strip() or len(text.encode("utf-8")) > 200000:
             parser.error("text must be nonblank and at most 200000 UTF-8 bytes")
-        receipt = directory / "receipts" / f"{args.id}.json"
-        if receipt.exists():
-            return receipt_result(receipt, args.session, model, reasoning_effort)
+        existing = find_receipt(directory, args.id)
+        if existing is not None:
+            return receipt_result(existing, args.session, model, reasoning_effort)
         index, items = read_index(directory)
         if index["count"] <= 0:
             emit({"state": "not-ready", "note": "No host sessions. No request written."})

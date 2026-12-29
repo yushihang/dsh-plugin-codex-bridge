@@ -126,9 +126,9 @@ python3 ~/.codex/skills/codex2dsh/scripts/relay.py task \
 | `ok:false, reason:"delivery-interrupted"` | 宿主上次处理请求时中断（例如进程崩溃），结果未知 | 核对会话与回执后再人工处理，不要盲目重投 |
 | 等不到回执 | 桌面应用没在运行，或插件未加载 | 请求会**留在收件箱**，等桌面下次启动时投递；不要循环重投 |
 
-`inbox.deliveryTimeoutMs` 约束整条请求的处理（包括 task 的会话列表、工作区创建、会话创建/命名与首条投递）。不同 Session 的请求按 `inbox.maxConcurrency`（默认 4）有界并发处理，同一 Session 的请求保持串行顺序，因此一条慢请求不会阻塞其他 Session；轮询保持约 1 秒一次，不依赖 `fs.watch`。
+`inbox.deliveryTimeoutMs` 约束整条请求的处理（包括 task 的会话列表、工作区创建、会话创建/命名与首条投递）。不同 Session 的请求按 `inbox.maxConcurrency`（默认 4）有界并发处理，同一 Session 的请求保持串行顺序，并且同一 Session 每次只领取一个请求，排队请求不会占用其他 Session 的并发槽；轮询保持约 1 秒一次，不依赖 `fs.watch`。
 
-回执热目录默认保留 30 天，之后移至 `archive/YYYY-MM/`；归档文件不会被自动删除，重复 id 的幂等查询同时查找热目录与归档。若要手动清理归档，需要先接受该 id 的去重记忆会丢失。可通过 `GET /api/workspace-sync` 返回的 `inbox` 状态查看 `pending`、`staleClaims`、`maxConcurrency`、`receiptRetentionDays` 以及 `files.receipts/archive/rejected` 的数量、字节数和最老时间。
+回执热目录默认保留 30 天，之后移至 `archive/YYYY-MM/`；归档文件不会被自动删除，重复 id 的幂等查询、`relay.py status` 等待回执以及 `task`/`send` 的已有回执预检查都会同时查找热目录与归档。若要手动清理归档，需要先接受该 id 的去重记忆会丢失。可通过 `GET /api/workspace-sync` 返回的 `inbox` 状态查看 `pending`、`staleClaims`、`maxConcurrency`、`receiptRetentionDays` 以及 `files.receipts/archive/rejected` 的数量、字节数和最老时间。
 
 **故障边界（非严格 exactly-once）**：如果在投递请求被宿主接受之后、回执写回之前进程崩溃，重启后只能从遗留的 `.claim` 文件判断“结果未知”。约 5 分钟后会生成 `reason:"delivery-interrupted"` 的未知结果回执，不会自动重投；这是保守的至少不重复/可审计处理，不是严格 exactly-once，需要人工核对目标 Session 或原 `requestId` 后再决定后续操作。
 

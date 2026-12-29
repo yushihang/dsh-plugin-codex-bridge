@@ -16,6 +16,8 @@
 
 ### 修复
 
+- **归档回执的客户端查找**：`relay.py` 的 `status`、`wait_receipt` 以及 `task`/`send` 已有回执预检查现在同时搜索 `receipts/` 与 `archive/`，避免 30 天归档后的旧任务一直等到超时或重复发布请求。
+- **同 Session 排队不占满并发槽**：插件调度器按目标 Session 去重领取，同一 Session 只保留一个在途请求，排队请求不再占用 `maxConcurrency` 槽位阻塞其他 Session；补充 fairness 并发测试。
 - **投递箱队头阻塞**：新增 `inbox.maxConcurrency`（默认 4，1–32）有界并发，不同 Session 并发处理、同一 Session 按领取顺序串行；新增故障注入测试覆盖慢请求不阻塞其他 Session、超时重试不重复派发与重启后遗留 claim 的未知回执。
 - **回执归档与监控**：新增 `inbox.receiptRetentionDays`（默认 30 天，0 关闭），旧回执移入 `archive/YYYY-MM/` 而保留，重复 id/损坏重试同时查询热目录与归档以保持幂等；`status()` 暴露回执/归档/拒绝文件统计与 `staleClaims`。保留轮询而非 `fs.watch`。
 - **故障边界文档**：明确“接受后写回执前崩溃”只能生成 `delivery-interrupted` 未知回执、不自动重投，不是严格 exactly-once。

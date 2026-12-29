@@ -665,6 +665,41 @@ try {
     assert.equal(results.length, 2)
   })
 
+  await test('queued requests for one Session do not fill slots and block another Session', async () => {
+    const { dir, inbox, calls } = setup({
+      config: { deliveryTimeoutMs: 3000, maxConcurrency: 2 },
+      sessions: [{ sessionId: 'session-busy' }, { sessionId: 'session-other' }],
+      promptImpl: (request) => (request.sessionId === 'session-busy'
+        ? new Promise((resolve) => setTimeout(() => resolve({ accepted: true }), 250))
+        : Promise.resolve({ accepted: true })),
+    })
+    drop(dir, 'a-1.json', { sessionId: 'session-busy', text: '1' })
+    drop(dir, 'a-2.json', { sessionId: 'session-busy', text: '2' })
+    drop(dir, 'a-3.json', { sessionId: 'session-busy', text: '3' })
+    drop(dir, 'b-other.json', { sessionId: 'session-other', text: 'other' })
+
+    const started = Date.now()
+    const drainPromise = inbox.drain('test')
+    let otherAt = null
+    while (Date.now() - started < 200) {
+      if (existsSync(join(dir, 'receipts', 'b-other.json'))) {
+        otherAt = Date.now()
+        break
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    assert.ok(otherAt !== null, 'the unrelated Session should complete while the same-Session queue runs')
+    assert.ok(otherAt - started < 180, `unrelated Session waited ${otherAt - started}ms for same-Session queue`)
+
+    const results = await drainPromise
+    assert.equal(results.length, 4)
+    assert.deepEqual(
+      calls.filter((entry) => entry.request.sessionId === 'session-busy')
+        .map((entry) => entry.request.requestId),
+      ['a-1', 'a-2', 'a-3'],
+    )
+  })
+
   await test('old receipts are archived but duplicate lookup preserves idempotency', async () => {
     const { dir, inbox, calls } = setup({ config: { receiptRetentionDays: 1 } })
     drop(dir, 'arch-1.json', { sessionId: 'session-target', text: 'first' })
