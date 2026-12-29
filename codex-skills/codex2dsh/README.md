@@ -4,7 +4,7 @@
 
 ## 包含什么
 
-- `codex2dsh/SKILL.md`：何时派发/何时自己完成、授权与身份、新任务与续作流程、回执与停止条件。
+- `codex2dsh/SKILL.md`：何时派发/何时自己完成、授权与身份、Session 复用及成本优化策略、按 Session 设置模型/推理等级、新任务与续作流程、回执与停止条件。
 - `scripts/relay.py`：桌面投递箱客户端，支持 `list`、`send`（向已有会话）、`task`（让桌面宿主创建工作区/会话并投递首条任务）、`status`；`task`/`send` 均支持可选 `--model` 与 `--reasoning-effort`。
 - `scripts/new_task.py`：旧版独立 Web 宿主直连流程（DSH 0.2 实测；0.4 需先核验内部 RPC）。
 - `scripts/test_relay.py`、`scripts/test_new_task.py`：离线/模拟测试，不创建真实 DSH 任务、不调用模型。
