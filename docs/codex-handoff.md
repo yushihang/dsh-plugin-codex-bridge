@@ -19,6 +19,7 @@ DSH 的一条 Session 只有一个写者。桌面窗口打开某条会话时会�
 |---|---|
 | `~/.dsh/inbox/<id>.json` | 你投入的请求（`id` 也是默认请求 ID，禁止路径分隔符） |
 | `~/.dsh/inbox/receipts/<id>.json` | 处理结果（回执） |
+| `~/.dsh/inbox/archive/YYYY-MM/<id>.json` | 超过 `receiptRetentionDays`（默认 30 天）的归档回执；不删除，重复 id 查询会继续命中 |
 | `~/.dsh/inbox/rejected/<id>.json` | 被拒的请求（格式错、要求 steer 等），原样保留 |
 | `~/.dsh/inbox/sessions.json` | 宿主发布的会话索引：`items` + `capabilities` |
 
@@ -125,7 +126,11 @@ python3 ~/.codex/skills/codex2dsh/scripts/relay.py task \
 | `ok:false, reason:"delivery-interrupted"` | 宿主上次处理请求时中断（例如进程崩溃），结果未知 | 核对会话与回执后再人工处理，不要盲目重投 |
 | 等不到回执 | 桌面应用没在运行，或插件未加载 | 请求会**留在收件箱**，等桌面下次启动时投递；不要循环重投 |
 
-`inbox.deliveryTimeoutMs` 约束整条请求的处理（包括 task 的会话列表、工作区创建、会话创建/命名与首条投递），单条卡住不会永久占用投递队列。
+`inbox.deliveryTimeoutMs` 约束整条请求的处理（包括 task 的会话列表、工作区创建、会话创建/命名与首条投递）。不同 Session 的请求按 `inbox.maxConcurrency`（默认 4）有界并发处理，同一 Session 的请求保持串行顺序，因此一条慢请求不会阻塞其他 Session；轮询保持约 1 秒一次，不依赖 `fs.watch`。
+
+回执热目录默认保留 30 天，之后移至 `archive/YYYY-MM/`；归档文件不会被自动删除，重复 id 的幂等查询同时查找热目录与归档。若要手动清理归档，需要先接受该 id 的去重记忆会丢失。可通过 `GET /api/workspace-sync` 返回的 `inbox` 状态查看 `pending`、`staleClaims`、`maxConcurrency`、`receiptRetentionDays` 以及 `files.receipts/archive/rejected` 的数量、字节数和最老时间。
+
+**故障边界（非严格 exactly-once）**：如果在投递请求被宿主接受之后、回执写回之前进程崩溃，重启后只能从遗留的 `.claim` 文件判断“结果未知”。约 5 分钟后会生成 `reason:"delivery-interrupted"` 的未知结果回执，不会自动重投；这是保守的至少不重复/可审计处理，不是严格 exactly-once，需要人工核对目标 Session 或原 `requestId` 后再决定后续操作。
 
 ## 七、硬规则
 

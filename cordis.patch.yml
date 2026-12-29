@@ -31,3 +31,6 @@
           # `steer` interjects into a running turn; refused unless opted in.
           allowSteer: false
           deliveryTimeoutMs: 30000
+          maxConcurrency: 4
+          # Older receipts move to archive/ (never deleted; still dedupe retries).
+          receiptRetentionDays: 30

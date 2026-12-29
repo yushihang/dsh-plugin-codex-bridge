@@ -16,6 +16,9 @@
 
 ### 修复
 
+- **投递箱队头阻塞**：新增 `inbox.maxConcurrency`（默认 4，1–32）有界并发，不同 Session 并发处理、同一 Session 按领取顺序串行；新增故障注入测试覆盖慢请求不阻塞其他 Session、超时重试不重复派发与重启后遗留 claim 的未知回执。
+- **回执归档与监控**：新增 `inbox.receiptRetentionDays`（默认 30 天，0 关闭），旧回执移入 `archive/YYYY-MM/` 而保留，重复 id/损坏重试同时查询热目录与归档以保持幂等；`status()` 暴露回执/归档/拒绝文件统计与 `staleClaims`。保留轮询而非 `fs.watch`。
+- **故障边界文档**：明确“接受后写回执前崩溃”只能生成 `delivery-interrupted` 未知回执、不自动重投，不是严格 exactly-once。
 - **DSH 0.4 共享工作区存储（v3）**：读取 `storages/workspace.json` 时兼容 v2 的 `entry.path` 与 v3 的 `tables.environments[defaultEnvironmentId].resources[0].path`；此前只读 `entry.path` 导致 0.4 上外部工作区列表恒为空、同步实际失效。`doctor` 新增 `file.registryFile.workspacePaths` 检查，`tests/dry-run.mjs` 同步适配。
 - **删除记忆与状态文件**：本地工作区列表读取瞬时失败时不再把 `lastSeen` 全部误记为删除；状态文件仅在内容变化时写入，不再每轮刷新 `updatedAt`。
 - **投递箱健壮性**：损坏的同 id 重试不再覆盖已有回执；拒绝回执按请求体声明的 id 命名；`deliveryTimeoutMs` 覆盖会话列表、工作区创建、会话创建/命名与投递全过程；崩溃遗留的过期 `.claim` 文件会生成 `delivery-interrupted` 回执而不是永久卡住。

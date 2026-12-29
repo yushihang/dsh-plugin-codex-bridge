@@ -185,6 +185,8 @@ python3 skills/dsh2codex/scripts/notify.py \
 | `inbox.maxTextBytes` | `200000` | 正文 UTF-8 字节上限，1–10000000。 |
 | `inbox.indexIntervalMs` | `10000` | 会话索引更新周期，1000–600000 毫秒。 |
 | `inbox.deliveryTimeoutMs` | `30000` | 单次投递超时，1000–600000 毫秒。 |
+| `inbox.maxConcurrency` | `4` | 同时处理的最大请求数，1–32；同一 Session 仍按顺序串行，避免不同 Session 互相队头阻塞。 |
+| `inbox.receiptRetentionDays` | `30` | 热回执保留天数，0–3650；超过后归档到 `archive/YYYY-MM/`，归档不删除且仍参与幂等去重；`0` 表示不归档。 |
 
 </details>
 

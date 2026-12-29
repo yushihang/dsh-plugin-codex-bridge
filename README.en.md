@@ -185,6 +185,8 @@ Default intervals are 5 seconds for workspace reconciliation and 1 second for in
 | `inbox.maxTextBytes` | `200000` | Maximum UTF-8 message size, 1–10000000 bytes. |
 | `inbox.indexIntervalMs` | `10000` | Session index refresh interval, 1000–600000 ms. |
 | `inbox.deliveryTimeoutMs` | `30000` | Per-delivery timeout, 1000–600000 ms. |
+| `inbox.maxConcurrency` | `4` | Maximum requests processed concurrently, 1–32; requests for the same Session stay ordered so unrelated Sessions do not block each other. |
+| `inbox.receiptRetentionDays` | `30` | Hot-receipt retention in days, 0–3650; older receipts move to `archive/YYYY-MM/` without deletion and still participate in idempotency lookups; `0` disables archiving. |
 
 </details>
 

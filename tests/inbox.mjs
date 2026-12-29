@@ -33,9 +33,9 @@ let caseIndex = 0
 /** Fresh inbox dir + mock controller for one case. */
 const setup = ({
   config = {}, sessions = [], promptImpl = null, listImpl = null, workspaceCreateImpl = null,
-  modelSetup = null,
+  modelSetup = null, reuseDir = null,
 } = {}) => {
-  const dir = join(root, `case-${caseIndex += 1}`)
+  const dir = reuseDir ?? join(root, `case-${caseIndex += 1}`)
   mkdirSync(dir, { recursive: true })
   const calls = []
   const workspaceCreates = []
@@ -609,6 +609,153 @@ try {
     assert.equal(cfg.allowSteer, false, 'a non-boolean is ignored')
     assert.ok(warnings.some((warning) => warning.includes('nope')))
     assert.equal(readInboxConfig(undefined).cfg.enabled, true)
+    assert.equal(readInboxConfig({ maxConcurrency: 99 }).cfg.maxConcurrency, 32, 'concurrency is clamped')
+    assert.equal(readInboxConfig({ maxConcurrency: 0 }).cfg.maxConcurrency, 1)
+    assert.equal(readInboxConfig({ receiptRetentionDays: -1 }).cfg.receiptRetentionDays, 0)
+    assert.equal(readInboxConfig({ receiptRetentionDays: 100000 }).cfg.receiptRetentionDays, 3650)
+  })
+
+  await test('a hung request for one Session does not block another Session', async () => {
+    const { dir, inbox, calls } = setup({
+      config: { deliveryTimeoutMs: 1000, maxConcurrency: 4 },
+      sessions: [{ sessionId: 'session-slow' }, { sessionId: 'session-fast' }],
+      promptImpl: (request) => (request.sessionId === 'session-slow'
+        ? new Promise(() => {})
+        : Promise.resolve({ accepted: true })),
+    })
+    const keepAlive = setInterval(() => {}, 50)
+    try {
+      drop(dir, 'a-slow.json', { sessionId: 'session-slow', text: '会超时' })
+      drop(dir, 'b-fast.json', { sessionId: 'session-fast', text: '应立即完成' })
+      const started = Date.now()
+      const drainPromise = inbox.drain('test')
+      let fastAt = null
+      while (Date.now() - started < 700) {
+        if (existsSync(join(dir, 'receipts', 'b-fast.json'))) {
+          fastAt = Date.now()
+          break
+        }
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      }
+      assert.ok(fastAt !== null, 'the fast Session should get a receipt before the slow timeout')
+      assert.ok(fastAt - started < 500, `fast request took ${fastAt - started}ms; expected <500ms`)
+      assert.ok(!existsSync(join(dir, 'receipts', 'a-slow.json')), 'the slow request is still pending')
+
+      const results = await drainPromise
+      const slow = results.find((entry) => entry.id === 'a-slow')
+      assert.equal(slow.reason, 'delivery-timeout')
+      assert.equal(calls.length, 2)
+    } finally {
+      clearInterval(keepAlive)
+    }
+  })
+
+  await test('requests for the same Session remain serialized in claim order', async () => {
+    const { dir, inbox, calls } = setup({
+      sessions: [{ sessionId: 'session-same' }],
+      promptImpl: async (request) => {
+        if (request.requestId === 'a-first') await new Promise((resolve) => setTimeout(resolve, 60))
+        return { accepted: true }
+      },
+    })
+    drop(dir, 'a-first.json', { sessionId: 'session-same', text: 'first' })
+    drop(dir, 'b-second.json', { sessionId: 'session-same', text: 'second' })
+    const results = await inbox.drain('test')
+    assert.deepEqual(calls.map((entry) => entry.request.requestId), ['a-first', 'b-second'])
+    assert.equal(results.length, 2)
+  })
+
+  await test('old receipts are archived but duplicate lookup preserves idempotency', async () => {
+    const { dir, inbox, calls } = setup({ config: { receiptRetentionDays: 1 } })
+    drop(dir, 'arch-1.json', { sessionId: 'session-target', text: 'first' })
+    await inbox.drain('test')
+    const receiptPath = join(dir, 'receipts', 'arch-1.json')
+    const original = readFileSync(receiptPath, 'utf8')
+    const old = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000)
+    utimesSync(receiptPath, old, old)
+
+    assert.equal(inbox.archiveReceipts(true), 1)
+    assert.ok(!existsSync(receiptPath))
+    const months = readdirSync(join(dir, 'archive'))
+    assert.equal(months.length, 1)
+    const archivedPath = join(dir, 'archive', months[0], 'arch-1.json')
+    assert.ok(existsSync(archivedPath))
+    assert.equal(readFileSync(archivedPath, 'utf8'), original, 'archiving must not rewrite the receipt')
+
+    const restarted = setup({ reuseDir: dir, config: { receiptRetentionDays: 1 } })
+    drop(dir, 'arch-1.json', { sessionId: 'session-target', text: 'different content' })
+    const duplicate = await restarted.inbox.drain('test')
+    assert.equal(duplicate[0].duplicate, true)
+    assert.equal(duplicate[0].ok, true)
+    assert.equal(restarted.calls.length, 0)
+    assert.equal(calls.length, 1)
+
+    drop(dir, 'arch-1.json', '{ not json')
+    const malformed = await restarted.inbox.drain('test')
+    assert.equal(malformed[0].duplicate, true)
+    assert.equal(restarted.calls.length, 0)
+
+    const status = restarted.inbox.status()
+    assert.equal(status.files.receipts.count, 0)
+    assert.equal(status.files.archive.count, 1)
+    assert.equal(status.files.archive.oldestAt !== null, true)
+    assert.equal(status.maxConcurrency, 4)
+    assert.equal(status.receiptRetentionDays, 1)
+  })
+
+  await test('retention 0 disables archiving', () => {
+    const { dir, inbox } = setup({ config: { receiptRetentionDays: 0 } })
+    drop(dir, 'keep-hot.json', { sessionId: 'session-target', text: 'x' })
+    // Archive is a no-op with retention disabled; create a receipt via drain asynchronously.
+    return inbox.drain('test').then(() => {
+      const receiptPath = join(dir, 'receipts', 'keep-hot.json')
+      const old = new Date(Date.now() - 500 * 24 * 60 * 60 * 1000)
+      utimesSync(receiptPath, old, old)
+      assert.equal(inbox.archiveReceipts(true), 0)
+      assert.ok(existsSync(receiptPath))
+    })
+  })
+
+  await test('a retry with the same id after a timeout never dispatches twice', async () => {
+    let callsCount = 0
+    const { dir, inbox, calls } = setup({
+      config: { deliveryTimeoutMs: 1000 },
+      promptImpl: () => {
+        callsCount += 1
+        return callsCount === 1 ? new Promise(() => {}) : Promise.resolve({ accepted: true })
+      },
+    })
+    const keepAlive = setInterval(() => {}, 50)
+    try {
+      drop(dir, 'timeout-retry.json', { sessionId: 'session-target', text: 'x' })
+      const first = await inbox.drain('test')
+      assert.equal(first[0].reason, 'delivery-timeout')
+      drop(dir, 'timeout-retry.json', { sessionId: 'session-target', text: 'x' })
+      const second = await inbox.drain('test')
+      assert.equal(second[0].duplicate, true)
+      assert.equal(second[0].reason, 'delivery-timeout')
+      assert.equal(calls.length, 1)
+    } finally {
+      clearInterval(keepAlive)
+    }
+  })
+
+  await test('a restart after crash mid-claim writes an unknown receipt instead of replaying', async () => {
+    const dir = join(root, `restart-crash-${caseIndex += 1}`)
+    mkdirSync(dir, { recursive: true })
+    const stalePath = join(dir, 'crash-1.json.claim')
+    writeFileSync(stalePath, JSON.stringify({ sessionId: 'session-target', text: 'x' }))
+    const old = new Date(Date.now() - 20 * 60 * 1000)
+    utimesSync(stalePath, old, old)
+
+    const restarted = setup({ reuseDir: dir })
+    const results = await restarted.inbox.drain('test')
+    assert.deepEqual(results, [])
+    const r = receipt(dir, 'crash-1')
+    assert.equal(r.ok, false)
+    assert.equal(r.reason, 'delivery-interrupted')
+    assert.equal(restarted.calls.length, 0)
+    assert.ok(existsSync(join(dir, 'rejected', 'crash-1.json')))
   })
 
   await test('sessions index advertises modelSelection when the host supports it', async () => {

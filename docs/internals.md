@@ -103,3 +103,11 @@ DSH 0.4 的 `sessionController.selectModel(request)` 在调用 `agent.model.sele
 5. 回执写 `requestedModelSelection`、实际 `modelSelection` 与 `previousModelSelection`；不支持的值返回 `model-selection-failed` 与具体 `code` / `details`，不会静默忽略。
 
 DSH 0.4 当前 DeepSeek 模型目录可选的推理等级是 `off`、`low`、`high`、`max`；不同 provider/model 的等级集合由模型元数据决定，插件运行时动态校验。`sessions.json` 的 `capabilities` 只有在宿主具备上述接口时才声明 `modelSelection`，`relay.py` 据此拒绝向旧宿主发布带模型参数的请求。
+
+## 投递箱的并发、回执归档与故障边界
+
+- **轮询保留**：仍按 `inbox.intervalMs` 轮询目录，不改为 `fs.watch`；每秒扫描一次的成本可接受，也避免漏掉文件事件丢任务。
+- **队头阻塞**：不同 Session 的请求在 `inbox.maxConcurrency`（默认 4，范围 1–32）内有界并发处理；同一 Session 通过目标锁保持领取顺序串行。一个慢请求最多影响它自己的 Session/并发槽位，不再让其他 Session 等到它的 `deliveryTimeoutMs`。
+- **回执保留与归档**：热回执保留 `inbox.receiptRetentionDays` 天（默认 30，0 表示关闭归档），之后移到 `archive/YYYY-MM/` 而**不删除**。幂等查询（正常重复与损坏重试）同时查询热目录与归档；归档内容不重写。`status()` 暴露 `files.receipts/archive/rejected` 的数量、字节数、最老时间，以及 `pending`、`staleClaims` 等监控字段。
+- **崩溃窗口与 exactly-once**：若宿主已接受请求但尚未写回执时进程退出，遗留的 `.claim` 不能证明请求是否已执行；约 5 分钟后写入 `delivery-interrupted` 未知回执并保留原文件到 `rejected/`，不自动重投。这保留可审计性与保守去重，但不是严格 exactly-once；不要恢复已确认的运行中任务或删除原请求证据。
+- **故障注入测试**：测试覆盖卡住请求超时后其他 Session 仍完成、同 Session 串行顺序、超时后同 id 重试不重复派发、重启后遗留 claim 写未知回执，以及归档后重复/损坏重试仍命中幂等记录。
